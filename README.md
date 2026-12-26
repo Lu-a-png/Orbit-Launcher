@@ -133,46 +133,6 @@ tools/build-manual.sh      compilação manual (aapt2 + javac + d8)
 versao.json                versão anunciada ao atualizador do app
 ```
 
-## Compilar
-
-Pelo GitHub Actions (caminho oficial): execução manual do workflow
-"Compilar e publicar" compila, testa e assina sem publicar; uma tag
-`vX.Y.Z` igual ao `versionName` publica a Release com `OrbitLauncher.apk`
-e atualiza o `versao.json` em seguida.
-
-Localmente, com JDK 21 e Android SDK instalados:
-
-```bash
-./gradlew clean testDebugUnitTest assembleDebug   # testes + debug descartado
-./gradlew assembleRelease                         # release assinado
-```
-
-A assinatura lê as variáveis `ORBIT_KEYSTORE_FILE`,
-`ORBIT_KEYSTORE_PASSWORD`, `ORBIT_KEY_ALIAS` e `ORBIT_KEY_PASSWORD` (no CI,
-vindas dos segredos do repositório) ou um `signing.properties` fora do
-projeto. Sem nenhum dos dois, a compilação para com erro claro — nunca
-assina com chave efêmera em silêncio.
-
-## Versões
-
-Histórico completo em [CHANGELOG.md](CHANGELOG.md), um arquivo por versão
-na pasta [`changelog/`](changelog/).
-
-- [0.1.3](changelog/0.1.3.md) — atualizador interno
-- [0.1.2](changelog/0.1.2.md) — brilho do projetor e do sistema
-- [0.1.1](changelog/0.1.1.md) — foco acompanha a categoria, Liberar memória
-- [0.1.0](changelog/0.1.0.md) — primeira versão
-
-Versão atual: **0.1.3** (`versionCode 4`), pacote
-`br.com.orbitlauncher.app`.
-
-## Referências de mecanismo
-
-Sem cópia de código: Lumen (irig-16/lumen, MIT) pela reserva de brilho do
-sistema com trava de confirmação/reversão, e Clean Beam
-(harshonedev/cleanbeam, MIT) pela descoberta da tela do fabricante por
-intent/rótulo.
-
 ## Licença
 
 [GPL-3.0](LICENSE).
