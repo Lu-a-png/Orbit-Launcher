@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Sem QUERY_ALL_PACKAGES: só enxergamos apps lançáveis, o launcher
+         nativo do projetor e as telas que responderem às intents declaradas
+         em queries abaixo.
+         KILL_BACKGROUND_PROCESSES é só para o botão manual "Liberar memória"
+         pedir o encerramento de apps do usuário em segundo plano.
+         WRITE_SETTINGS é a concessão especial, pedida ao usuário na tela,
+         para o slider "Brilho do sistema" escrever SCREEN_BRIGHTNESS.
+         INTERNET é só para consultar o versao.json e baixar o APK da
+         atualização no repositório oficial; sem token e sem rastreio.
+         REQUEST_INSTALL_PACKAGES permite pedir a concessão de instalar a
+         atualização baixada dentro do Orbit. -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+        </intent>
+        <package android:name="com.hx.projectorlauncher" />
+        <!-- Descoberta da tela de brilho do fabricante sem QUERY_ALL_PACKAGES:
+             só actions conhecidas e a tela de exibição do Android. -->
+        <intent>
+            <action android:name="jixin.intent.action.BRIGHNESS_MODE" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.DISPLAY_SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.DEFAULT" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="Orbit Launcher"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:banner="@drawable/orbit_banner"
+        android:theme="@style/Theme.Orbit"
+        android:allowBackup="true"
+        android:supportsRtl="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:configChanges="keyboardHidden|orientation|screenSize"
+            android:excludeFromRecents="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <provider
+            android:name=".UpdateFileProvider"
+            android:authorities="br.com.orbitlauncher.app.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_paths" />
+        </provider>
+    </application>
+</manifest>
