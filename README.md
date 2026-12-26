@@ -103,20 +103,11 @@ a próxima versão for publicada e baixar dentro do Orbit no aparelho.
 
 ## Motores
 
-| Peça | Motor |
-| --- | --- |
-| Linguagem | Java 17, sem Kotlin |
-| Interface | Views programáticas do Android, sem XML de layout e sem biblioteca de UI |
-| Dependências de runtime | **Zero** — só o Android |
-| Testes | JUnit 4 (19 testes da lógica pura em `OrbitLogic`) |
-| Build | Gradle + Android Gradle Plugin, `minSdk 26`, `targetSdk 34` |
-| Compilação e publicação | GitHub Actions: prova manual sem publicar; tag `vX.Y.Z` publica a Release e atualiza o `versao.json` |
-| Assinatura | Chave definitiva fora do repositório, injetada por segredos no CI; debug e release usam a mesma chave, nunca uma efêmera |
-
+Java 17 com Views programáticas do Android, zero dependências de runtime.
 A lógica que dá para testar sem aparelho (versões, brilho, memória) mora em
-`OrbitLogic.java`, separada da tela. A descoberta de telas do fabricante usa
-só intents declaradas no manifesto e pacotes visíveis ao Orbit — sem
-`QUERY_ALL_PACKAGES`.
+`OrbitLogic.java`, separada da tela, com testes JUnit. A descoberta de telas
+do fabricante usa só intents declaradas no manifesto e pacotes visíveis ao
+Orbit — sem `QUERY_ALL_PACKAGES`.
 
 ## Permissões
 
