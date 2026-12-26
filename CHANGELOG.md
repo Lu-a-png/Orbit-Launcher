@@ -1,38 +1,14 @@
 # Changelog — Orbit Launcher
 
-## 0.1.3
+Histórico de versões, uma por arquivo na pasta [`changelog/`](changelog/).
+A versão mais recente fica no topo.
 
-- Atualizador interno: verificar atualização no Rápido e no Personalizar,
-  verificação automática leve no máximo uma vez por dia, card compacto de
-  nova versão na tela inicial e popup com novidades.
-- Download dentro do app com progresso, cancelar, concessão de instalar
-  pedida antes de baixar e validação do APK (pacote e versão) antes do
-  instalador do Android.
-- Novas permissões: `INTERNET` só para consultar/baixar a atualização do
-  repositório oficial e `REQUEST_INSTALL_PACKAGES` para instalar a versão
-  baixada. Sem token, sem rastreio e sem serviço em segundo plano.
-- A 0.1.3 entregue em ZIP é a ponte: o ciclo completo só se prova quando a
-  próxima versão for publicada e baixar dentro do Orbit.
+| Versão | Destaque |
+| --- | --- |
+| [0.1.3](changelog/0.1.3.md) | Atualizador interno: verificar, baixar e instalar sem sair do launcher |
+| [0.1.2](changelog/0.1.2.md) | Brilho do projetor e brilho do sistema com trava de confirmação |
+| [0.1.1](changelog/0.1.1.md) | Categoria acompanha o foco do controle e Liberar memória |
+| [0.1.0](changelog/0.1.0.md) | Primeira versão: launcher estilo Tanix, favoritos e Personalizar |
 
-## 0.1.2
-
-- Brilho do projetor: procura a tela de imagem/brilho do fabricante e abre;
-  sem ela, abre o launcher nativo do Hongtop.
-- Brilho do sistema em slider separado, com concessão especial, piso de
-  segurança, trava de primeira vez com confirmação/reversão e restaurar
-  brilho original. Slider antigo renomeado para "Brilho só do Orbit".
-
-## 0.1.1
-
-- Categoria acompanha o foco do controle: focar/hover troca o conteúdo sem
-  segundo clique, com foco restaurado ao recriar cada tela.
-- Liberar memória no início e no Rápido, medindo RAM antes/depois e pedindo
-  encerramento de apps do usuário em segundo plano, sem prometer limpeza
-  total.
-
-## 0.1.0
-
-- Primeira versão: launcher estilo Tanix horizontal, favoritos, todos os
-  apps com opções ao segurar OK, Entradas/Projetor abrindo o launcher nativo,
-  Wi-Fi/Bluetooth/Arquivos/Ajustes reais, Rápido com volume e brilho da
-  janela e Personalizar com quatro paletas.
+Versão nova ganha um arquivo próprio em `changelog/X.Y.Z.md` e uma linha
+nesta tabela, no topo.
