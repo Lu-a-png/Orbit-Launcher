@@ -36,11 +36,12 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Preparar Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Instalar plataforma e build-tools
-        run: sdkmanager "platforms;android-34" "build-tools;36.0.0"
+        # O runner já traz o Android SDK; a action de setup quebrava ao
+        # trocar o cmdline-tools pré-instalado. Usa o SDK do runner direto.
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;36.0.0"
 
       - name: Restaurar a chave de assinatura
         env:
