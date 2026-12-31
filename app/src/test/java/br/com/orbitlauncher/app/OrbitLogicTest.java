@@ -2,6 +2,7 @@ package br.com.orbitlauncher.app;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -311,5 +312,53 @@ public class OrbitLogicTest {
         assertFalse(a.equals(b));
         assertEquals("com_exemplo_app_1_2.png",
                 OrbitLogic.iconCacheFileName("com/exemplo app", 1, 2));
+    }
+
+    @Test public void videosSoAppDeVideoDeVerdade() {
+        int semCategoria = OrbitLogic.APP_CATEGORY_UNDEFINED;
+        // Casos do print do projetor: nenhum destes é vídeo.
+        assertFalse(OrbitLogic.isVideoApp("Configurações", "com.android.settings", semCategoria));
+        assertFalse(OrbitLogic.isVideoApp("FileManager", "com.hx.filemanager", semCategoria));
+        assertFalse(OrbitLogic.isVideoApp("HX Store", "com.hx.store", semCategoria));
+        assertFalse(OrbitLogic.isVideoApp("TVBoxTools Launcher Manager ADB",
+                "com.exemplo.tvboxtools", semCategoria));
+        assertFalse(OrbitLogic.isVideoApp("Aptoide TV", "cm.aptoidetv.pt", semCategoria));
+        // Vídeo de verdade continua entrando.
+        assertTrue(OrbitLogic.isVideoApp("MeeTube TV", "com.meetube", semCategoria));
+        assertTrue(OrbitLogic.isVideoApp("CinegatoTV", "com.cinegato", semCategoria));
+        assertTrue(OrbitLogic.isVideoApp("Every Cine", "com.everycine", semCategoria));
+        assertTrue(OrbitLogic.isVideoApp("Velo Play", "com.veloplay", semCategoria));
+        assertTrue(OrbitLogic.isVideoApp("Player Qualquer", "com.player",
+                OrbitLogic.APP_CATEGORY_VIDEO));
+        assertFalse(OrbitLogic.isVideoApp("Calculadora", "com.calc", semCategoria));
+    }
+
+    @Test public void musicaSemLojaNemAjustes() {
+        int semCategoria = OrbitLogic.APP_CATEGORY_UNDEFINED;
+        assertTrue(OrbitLogic.isMusicApp("Spotify", "com.spotify.music", semCategoria));
+        assertTrue(OrbitLogic.isMusicApp("Rádio FM", "com.radiofm", semCategoria));
+        assertTrue(OrbitLogic.isMusicApp("Player", "com.player",
+                OrbitLogic.APP_CATEGORY_AUDIO));
+        assertFalse(OrbitLogic.isMusicApp("HX Store", "com.hx.store", semCategoria));
+        assertFalse(OrbitLogic.isMusicApp("Configurações", "com.android.settings", semCategoria));
+        assertFalse(OrbitLogic.isMusicApp("FileManager", "com.hx.filemanager", semCategoria));
+    }
+
+    @Test public void gerenciadorReconheceFileManagerDoFirmware() {
+        assertTrue(OrbitLogic.isFileManagerApp("FileManager", "com.hx.filemanager"));
+        assertTrue(OrbitLogic.isFileManagerApp("CX File Explorer", "com.cxinventor.file.explorer"));
+        assertTrue(OrbitLogic.isFileManagerApp("Arquivos", "com.android.documentsui"));
+        assertFalse(OrbitLogic.isFileManagerApp("MeeTube TV", "com.meetube"));
+    }
+
+    @Test public void favoritosAdicionarNuncaRemoveOutro() {
+        List<String> quatro = Arrays.asList("a", "b", "c", "d");
+        List<String> cinco = OrbitLogic.addFavorite(quatro, "e");
+        assertEquals(Arrays.asList("a", "b", "c", "d", "e"), cinco);
+        assertEquals(quatro, OrbitLogic.addFavorite(quatro, "b"));
+        List<String> cheio = Arrays.asList("a", "b", "c", "d", "e", "f", "g", "h");
+        assertEquals(OrbitLogic.MAX_FAVORITES, cheio.size());
+        assertNull(OrbitLogic.addFavorite(cheio, "i"));
+        assertEquals(cheio, OrbitLogic.addFavorite(cheio, "a"));
     }
 }

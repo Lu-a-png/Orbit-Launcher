@@ -75,7 +75,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Orbit Launcher 0.1.4 — launcher leve estilo Tanix para o Hongtop P30 Pro.
+ * Orbit Launcher 0.1.5 — launcher leve estilo Tanix para o Hongtop P30 Pro.
  * Views programáticas, zero dependências e sem serviço em segundo plano.
  * Internet só para consultar/baixar atualização do repositório oficial.
  */
@@ -84,11 +84,6 @@ public class MainActivity extends Activity {
     private static final String NATIVE_PKG = "com.hx.projectorlauncher";
     private static final String PREFS = "orbit";
     private static final String[] DEFAULT_FAV_NEEDLES = {"meetube", "saimo", "veloplay", "myliso", "liso"};
-    private static final String[] VIDEO_NEEDLES = {"meetube", "saimo", "velo", "myliso", "liso",
-            "otaku", "cinegato", "everycine", "youtube", "netflix", "primevideo", "disney",
-            "hbomax", "globoplay", "streaming", "filme", "series", "video", "iptv", "tv"};
-    private static final String[] MUSIC_NEEDLES = {"music", "musica", "spotify", "deezer",
-            "soundcloud", "tidal", "radio"};
 
     enum Screen { HOME, VIDEOS, MUSIC, APPS, FILES, PERSONALIZE, ENTRADAS, PROJETOR, ADD, RECENT, CATEGORY }
 
@@ -99,12 +94,15 @@ public class MainActivity extends Activity {
         final long firstInstallTime;
         final long lastUpdateTime;
         final long versionCode;
+        final int appCategory;
         AppEntry(String label, String pkg, String activity,
-                 long firstInstallTime, long lastUpdateTime, long versionCode) {
+                 long firstInstallTime, long lastUpdateTime, long versionCode,
+                 int appCategory) {
             this.label = label; this.pkg = pkg; this.activity = activity;
             this.firstInstallTime = firstInstallTime;
             this.lastUpdateTime = lastUpdateTime;
             this.versionCode = versionCode;
+            this.appCategory = appCategory;
         }
     }
 
@@ -364,9 +362,15 @@ public class MainActivity extends Activity {
                     versionCode = Build.VERSION.SDK_INT >= 28
                             ? info.getLongVersionCode() : info.versionCode;
                 } catch (Exception ignored) {}
+                int appCategory = OrbitLogic.APP_CATEGORY_UNDEFINED;
+                try {
+                    if (ri.activityInfo.applicationInfo != null) {
+                        appCategory = ri.activityInfo.applicationInfo.category;
+                    }
+                } catch (Exception ignored) {}
                 byPkg.put(pkg, new AppEntry(
                         label != null ? label.toString() : pkg, pkg, ri.activityInfo.name,
-                        firstInstall, lastUpdate, versionCode));
+                        firstInstall, lastUpdate, versionCode, appCategory));
             }
         }
         List<AppEntry> out = new ArrayList<>(byPkg.values());
@@ -537,7 +541,8 @@ public class MainActivity extends Activity {
                 if (!out.contains(app)) out.add(app);
             }
         }
-        return out.size() > 4 ? out.subList(0, 4) : out;
+        return out.size() > OrbitLogic.MAX_FAVORITES
+                ? out.subList(0, OrbitLogic.MAX_FAVORITES) : out;
     }
 
     // ---------- construção de UI ----------
@@ -856,9 +861,9 @@ public class MainActivity extends Activity {
         }
         switch (screen) {
             case HOME: renderHome(); break;
-            case VIDEOS: renderFiltered("Vídeos", VIDEO_NEEDLES,
+            case VIDEOS: renderFiltered("Vídeos", true,
                     "Nenhum app de vídeo encontrado neste aparelho."); break;
-            case MUSIC: renderFiltered("Música", MUSIC_NEEDLES,
+            case MUSIC: renderFiltered("Música", false,
                     "Nenhum app de música encontrado neste aparelho."); break;
             case APPS: renderGrid("Todos os apps", visibleApps(), false); break;
             case ADD: renderGrid("Adicionar aos favoritos", visibleApps(), true); break;
@@ -1038,13 +1043,15 @@ public class MainActivity extends Activity {
             content.addView(updateSpacer, new LinearLayout.LayoutParams(-1, dp(12)));
         }
 
-        LinearLayout bigRow = row(1.55f);
+        boolean twoFavRows = favs.size() > 4;
+        LinearLayout bigRow = row(twoFavRows ? 1.15f : 1.55f);
         if (favs.isEmpty()) {
             TextView empty = text("Nenhum aplicativo lançável encontrado.", 18, palette().muted, false);
             empty.setGravity(Gravity.CENTER);
             addToRow(bigRow, empty, 1f, true);
         } else {
-            for (int i = 0; i < favs.size(); i++) {
+            int firstRowCount = Math.min(4, favs.size());
+            for (int i = 0; i < firstRowCount; i++) {
                 float w = (i == 0) ? 1.4f : 1f;
                 int icon = block == 2 ? 96 : block == 1 ? 84 : 64;
                 int textSize = block == 2 ? 20 : block == 1 ? 18 : 15;
@@ -1052,6 +1059,20 @@ public class MainActivity extends Activity {
             }
             if (favs.size() < 4) {
                 addToRow(bigRow, actionTile("+", "Adicionar favorito", "home:addfav",
+                        () -> goToScreen(Screen.ADD, "content:first")), 1f, false);
+            }
+        }
+        if (twoFavRows) {
+            LinearLayout favSpacer = new LinearLayout(this);
+            content.addView(favSpacer, new LinearLayout.LayoutParams(-1, dp(12)));
+            LinearLayout secondRow = row(0.95f);
+            int icon2 = block == 2 ? 72 : block == 1 ? 64 : 48;
+            int text2 = block == 2 ? 17 : block == 1 ? 15 : 13;
+            for (int i = 4; i < favs.size(); i++) {
+                addToRow(secondRow, appTile(favs.get(i), icon2, text2), 1f, i == 4);
+            }
+            if (favs.size() < OrbitLogic.MAX_FAVORITES) {
+                addToRow(secondRow, actionTile("+", "Adicionar favorito", "home:addfav",
                         () -> goToScreen(Screen.ADD, "content:first")), 1f, false);
             }
         }
@@ -1063,7 +1084,7 @@ public class MainActivity extends Activity {
         addToRow(small, actionTile("⇄", "Entradas", "home:entradas",
                 () -> goToScreen(Screen.ENTRADAS, "content:first")), 1f, true);
         addToRow(small, actionTile("◎", "Projetor", "home:projetor",
-                () -> goToScreen(Screen.PROJETOR, "content:first")), 1f, false);
+                this::openNativeLauncher), 1f, false);
         addToRow(small, actionTile("▦", "Arquivos", "home:arquivos",
                 () -> goToScreen(Screen.FILES, "content:first")), 1f, false);
         addToRow(small, actionTile("⚙", "Ajustes", "home:ajustes",
@@ -1083,10 +1104,13 @@ public class MainActivity extends Activity {
         content.addView(empty, new LinearLayout.LayoutParams(-1, 0, 1f));
     }
 
-    private void renderFiltered(String title, String[] needles, String emptyMsg) {
+    private void renderFiltered(String title, boolean video, String emptyMsg) {
         List<AppEntry> filtered = new ArrayList<>();
         for (AppEntry app : visibleApps()) {
-            if (OrbitLogic.matchesAny(app.label, app.pkg, needles)) filtered.add(app);
+            boolean match = video
+                    ? OrbitLogic.isVideoApp(app.label, app.pkg, app.appCategory)
+                    : OrbitLogic.isMusicApp(app.label, app.pkg, app.appCategory);
+            if (match) filtered.add(app);
         }
         if (filtered.isEmpty()) {
             Palette p = palette();
@@ -1134,9 +1158,15 @@ public class MainActivity extends Activity {
                     if (favs.isEmpty()) {
                         for (AppEntry f : favorites()) favs.add(f.pkg);
                     }
-                    if (!favs.contains(app.pkg)) favs.add(app.pkg);
-                    while (favs.size() > 4) favs.remove(0);
-                    saveFavorites(favs);
+                    List<String> updated = OrbitLogic.addFavorite(favs, app.pkg);
+                    if (updated == null) {
+                        Toast.makeText(this, "Início cheio: já são "
+                                + OrbitLogic.MAX_FAVORITES + " favoritos. "
+                                + "Desafixe um para adicionar outro.",
+                                Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    saveFavorites(updated);
                     Toast.makeText(this, app.label + " fixado no início", Toast.LENGTH_SHORT).show();
                     goToScreen(Screen.HOME, "app:" + app.pkg);
                 });
@@ -1223,7 +1253,7 @@ public class MainActivity extends Activity {
             content.addView(v, lp);
         }
 
-        AppEntry cx = findByNeedles("cxfile", "cxexplorador", "fileexplorer", "exploradordearquivos", "arquivos");
+        AppEntry cx = findFileManagerApp();
         LinearLayout r = row(1f);
         addToRow(r, actionTile("▦",
                 cx != null ? "Abrir " + cx.label : "Gerenciador de arquivos",
@@ -1379,7 +1409,12 @@ public class MainActivity extends Activity {
             resetIdleTimer();
             restoreFocusSoon();
         });
-        showTracked(dialog);
+        try {
+            dialog.show();
+        } catch (Exception e) {
+            openDialogs = Math.max(0, openDialogs - 1);
+            toast("Não foi possível abrir esta tela agora. Tente de novo.");
+        }
     }
 
     private void resetIdleTimer() {
@@ -1849,8 +1884,17 @@ public class MainActivity extends Activity {
         col.addView(dialogButton(isFav ? "Desafixar do início" : "Fixar no início", () -> {
             List<String> list = favoritePkgs();
             if (list.isEmpty()) for (AppEntry f : favorites()) list.add(f.pkg);
-            list = OrbitLogic.toggle(list, app.pkg);
-            while (list.size() > 4) list.remove(0);
+            if (list.contains(app.pkg)) {
+                list = OrbitLogic.toggle(list, app.pkg);
+            } else {
+                List<String> updated = OrbitLogic.addFavorite(list, app.pkg);
+                if (updated == null) {
+                    toast("Início cheio: já são " + OrbitLogic.MAX_FAVORITES
+                            + " favoritos. Desafixe um para adicionar outro.");
+                    return;
+                }
+                list = updated;
+            }
             saveFavorites(list);
             dialog.dismiss();
             render();
@@ -1926,6 +1970,14 @@ public class MainActivity extends Activity {
     // ---------- configurações rápidas ----------
 
     private void showQuickSettings() {
+        try {
+            buildQuickSettings();
+        } catch (Exception e) {
+            toast("Não foi possível abrir o Rápido agora. Tente de novo.");
+        }
+    }
+
+    private void buildQuickSettings() {
         Palette p = palette();
         AudioManager audio = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
 
@@ -1957,8 +2009,7 @@ public class MainActivity extends Activity {
         col.addView(dialogButton("Wi-Fi", () -> { dialog.dismiss(); openWifi(); }));
         col.addView(dialogButton("Bluetooth", () -> {
             dialog.dismiss();
-            try { startActivity(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS)); }
-            catch (Exception e) { toast("Bluetooth não disponível neste aparelho."); }
+            openBluetoothSettings();
         }));
         col.addView(dialogButton("Personalizar o Orbit", () -> {
             dialog.dismiss();
@@ -1974,9 +2025,19 @@ public class MainActivity extends Activity {
             checkForUpdate(true);
         }));
 
+        int audioMax = 0;
+        int audioCur = 0;
         if (audio != null) {
-            int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-            int cur = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+            try {
+                audioMax = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                audioCur = audio.getStreamVolume(AudioManager.STREAM_MUSIC);
+            } catch (Exception ignored) {
+                audioMax = 0;
+            }
+        }
+        if (audio != null && audioMax > 0) {
+            int max = audioMax;
+            int cur = Math.max(0, Math.min(audioCur, max));
             TextView volLabel = text("Volume: " + cur + " de " + max, 16, p.muted, false);
             LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-1, -2);
             vlp.topMargin = dp(16);
@@ -1987,7 +2048,9 @@ public class MainActivity extends Activity {
             vol.setProgress(cur);
             vol.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                 @Override public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
-                    audio.setStreamVolume(AudioManager.STREAM_MUSIC, progress, 0);
+                    try {
+                        audio.setStreamVolume(AudioManager.STREAM_MUSIC, progress, 0);
+                    } catch (Exception ignored) {}
                     volLabel.setText("Volume: " + progress + " de " + max);
                 }
                 @Override public void onStartTrackingTouch(SeekBar sb) {}
@@ -2448,11 +2511,15 @@ public class MainActivity extends Activity {
 
     /** {disponível, total} em bytes, leitura real do sistema. */
     private long[] memorySnapshot() {
-        ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-        if (am == null) return new long[]{0, 0};
-        ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
-        am.getMemoryInfo(info);
-        return new long[]{info.availMem, info.totalMem};
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return new long[]{0, 0};
+            ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+            am.getMemoryInfo(info);
+            return new long[]{info.availMem, info.totalMem};
+        } catch (Exception e) {
+            return new long[]{0, 0};
+        }
     }
 
     /**
@@ -3297,9 +3364,60 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Gerenciador real do aparelho (FileManager do firmware incluído). */
+    private AppEntry findFileManagerApp() {
+        AppEntry fallback = null;
+        for (AppEntry app : visibleApps()) {
+            if (!OrbitLogic.isFileManagerApp(app.label, app.pkg)) continue;
+            String norm = OrbitLogic.normalize(app.label) + OrbitLogic.normalize(app.pkg);
+            if (norm.contains("filemanager") || norm.contains("fileexplorer")
+                    || norm.contains("cxfile")) {
+                return app;
+            }
+            if (fallback == null) fallback = app;
+        }
+        return fallback;
+    }
+
+    /** Tenta abrir; só conta como aberto se houver activity e não lançar. */
+    private boolean tryStart(Intent intent) {
+        try {
+            if (getPackageManager().resolveActivity(intent, 0) == null) return false;
+            startActivity(intent);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void openBluetoothSettings() {
+        if (tryStart(new Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) return;
+        // Firmware sem a tela padrão: procura tela de Bluetooth do fabricante
+        // entre as activities de configurações exportadas.
+        try {
+            Intent probe = new Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER);
+            for (ResolveInfo ri : getPackageManager().queryIntentActivities(probe, 0)) {
+                if (ri.activityInfo == null) continue;
+                String hay = OrbitLogic.normalize(ri.activityInfo.packageName)
+                        + OrbitLogic.normalize(ri.activityInfo.name);
+                if (hay.contains("bluetooth")) {
+                    Intent direct = new Intent(Intent.ACTION_MAIN)
+                            .setComponent(new ComponentName(
+                                    ri.activityInfo.packageName, ri.activityInfo.name))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if (tryStart(direct)) return;
+                }
+            }
+        } catch (Exception ignored) {}
+        toast("A tela de Bluetooth não respondeu; abrindo os Ajustes do Android.");
+        openAndroidSettings();
+    }
+
     private void openFileManager(AppEntry cx) {
-        if (cx != null) {
-            launchApp(cx);
+        AppEntry manager = cx != null ? cx : findFileManagerApp();
+        if (manager != null) {
+            launchApp(manager);
             return;
         }
         toast("Nenhum gerenciador de arquivos encontrado. Abrindo documentos do sistema.");
@@ -3307,15 +3425,23 @@ public class MainActivity extends Activity {
     }
 
     private void openDocuments() {
-        try {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
-                    .setType("*/*")
-                    .addCategory(Intent.CATEGORY_OPENABLE);
-            startActivity(intent);
-        } catch (Exception e) {
-            toast("Documentos do sistema não responderam. Abrindo armazenamento nos Ajustes.");
-            openStorageSettings();
+        Intent openDoc = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .setType("*/*")
+                .addCategory(Intent.CATEGORY_OPENABLE);
+        if (tryStart(openDoc)) return;
+        Intent getContent = new Intent(Intent.ACTION_GET_CONTENT)
+                .setType("*/*")
+                .addCategory(Intent.CATEGORY_OPENABLE);
+        if (tryStart(getContent)) return;
+        AppEntry manager = findFileManagerApp();
+        if (manager != null) {
+            toast("Documentos do sistema não responderam; abrindo "
+                    + manager.label + ".");
+            launchApp(manager);
+            return;
         }
+        toast("Documentos do sistema não responderam. Abrindo armazenamento nos Ajustes.");
+        openStorageSettings();
     }
 
     private void openStorageSettings() {

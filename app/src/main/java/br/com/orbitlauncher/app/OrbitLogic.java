@@ -650,7 +650,7 @@ public final class OrbitLogic {
             throw new IllegalArgumentException(
                     "Este arquivo não é um backup do Orbit Launcher.");
         }
-        List<String> favorites = cleanPkgList(parseJsonStringArray(json, "favorites"), 4);
+        List<String> favorites = cleanPkgList(parseJsonStringArray(json, "favorites"), MAX_FAVORITES);
         List<String> hidden = cleanPkgList(parseJsonStringArray(json, "hidden"), 500);
         Long palette = firstJsonLong(json, "palette");
         if (palette == null || palette < 0 || palette > 3) {
@@ -728,5 +728,82 @@ public final class OrbitLogic {
             out.add(e.getKey() + "|" + String.join(",", e.getValue()));
         }
         return out;
+    }
+
+    // ---------- 0.1.5: classificação de apps e favoritos ----------
+
+    /** Teto de favoritos do início; adicionar nunca remove outro. */
+    public static final int MAX_FAVORITES = 8;
+
+    /**
+     * Adiciona favorito sem remover ninguém: já presente devolve igual;
+     * no teto devolve null para a tela avisar em português.
+     */
+    public static List<String> addFavorite(List<String> current, String pkg) {
+        List<String> copy = current == null ? new ArrayList<>() : new ArrayList<>(current);
+        if (pkg == null || pkg.isEmpty() || copy.contains(pkg)) return copy;
+        if (copy.size() >= MAX_FAVORITES) return null;
+        copy.add(pkg);
+        return copy;
+    }
+
+    // Valores de ApplicationInfo.category (API 26+), repetidos aqui para a
+    // lógica continuar testável fora do Android.
+    public static final int APP_CATEGORY_UNDEFINED = -1;
+    public static final int APP_CATEGORY_AUDIO = 1;
+    public static final int APP_CATEGORY_VIDEO = 2;
+
+    /** Quem nunca é vídeo/música: ajustes, lojas, arquivos e ferramentas. */
+    private static final String[] NON_MEDIA_NEEDLES = {
+            "configuracoes", "configuracao", "settings", "ajustes",
+            "store", "loja", "aptoide", "aurorastore", "playstore", "vending",
+            "filemanager", "fileexplorer", "cxfile", "exploradordearquivos",
+            "gerenciadordearquivos", "documentsui",
+            "tools", "toolbox", "manager", "adb", "launcher"};
+
+    private static final String[] VIDEO_APP_NEEDLES = {
+            "meetube", "saimo", "veloplay", "myliso", "otaku", "cinegato",
+            "everycine", "youtube", "netflix", "primevideo", "disneyplus",
+            "hbomax", "globoplay", "streaming", "iptv", "filmes", "series",
+            "plex", "kodi", "stremio", "twitch", "vimeo", "dailymotion",
+            "paramount", "starplus", "appletv", "hulu", "crunchyroll"};
+
+    private static final String[] MUSIC_APP_NEEDLES = {
+            "spotify", "deezer", "soundcloud", "tidal", "youtubemusic",
+            "applemusic", "amazonmusic", "musica", "music", "radio",
+            "podcast", "tunein", "lastfm"};
+
+    private static boolean isNonMedia(String label, String pkg) {
+        return matchesAny(label, pkg, NON_MEDIA_NEEDLES);
+    }
+
+    /**
+     * Vídeo de verdade: categoria do sistema quando declarada ou app
+     * conhecido de vídeo/streaming. Nada de "tv"/"video" soltos no nome —
+     * era isso que trazia Aptoide TV, Configurações e ferramentas.
+     */
+    public static boolean isVideoApp(String label, String pkg, int appCategory) {
+        if (isNonMedia(label, pkg)) return false;
+        if (appCategory == APP_CATEGORY_VIDEO) return true;
+        if (matchesAny(label, pkg, VIDEO_APP_NEEDLES)) return true;
+        return false;
+    }
+
+    /** Música de verdade: categoria de áudio ou app conhecido, sem loja/ajuste. */
+    public static boolean isMusicApp(String label, String pkg, int appCategory) {
+        if (isNonMedia(label, pkg)) return false;
+        if (appCategory == APP_CATEGORY_AUDIO) return true;
+        return matchesAny(label, pkg, MUSIC_APP_NEEDLES);
+    }
+
+    private static final String[] FILE_MANAGER_NEEDLES = {
+            "filemanager", "fileexplorer", "cxfile", "cxexplorador",
+            "exploradordearquivos", "gerenciadordearquivos", "arquivos",
+            "documentsui", "solidexplorer", "esfile", "xplore", "mixplorer",
+            "totalcommander", "ghostcommander", "rootexplorer", "fxfile"};
+
+    /** Gerenciador de arquivos real, incluindo o FileManager do firmware. */
+    public static boolean isFileManagerApp(String label, String pkg) {
+        return matchesAny(label, pkg, FILE_MANAGER_NEEDLES);
     }
 }
