@@ -361,4 +361,42 @@ public class OrbitLogicTest {
         assertNull(OrbitLogic.addFavorite(cheio, "i"));
         assertEquals(cheio, OrbitLogic.addFavorite(cheio, "a"));
     }
+
+    @Test public void travaOkDuploRespeitaJanela() {
+        assertTrue(OrbitLogic.shouldAcceptClick(0, 1000, OrbitLogic.CLICK_GUARD_MS));
+        assertFalse(OrbitLogic.shouldAcceptClick(1000, 1300, OrbitLogic.CLICK_GUARD_MS));
+        assertFalse(OrbitLogic.shouldAcceptClick(1000, 1599, OrbitLogic.CLICK_GUARD_MS));
+        assertTrue(OrbitLogic.shouldAcceptClick(1000, 1600, OrbitLogic.CLICK_GUARD_MS));
+        // Relógio para trás não trava o usuário.
+        assertTrue(OrbitLogic.shouldAcceptClick(2000, 1000, OrbitLogic.CLICK_GUARD_MS));
+    }
+
+    @Test public void assinaturaAppsDetectaMudanca() {
+        List<String> antes = Arrays.asList("a|A|1", "b|B|2");
+        String sig = OrbitLogic.appsSignature(antes);
+        assertTrue(OrbitLogic.sameAppsSignature(sig,
+                OrbitLogic.appsSignature(Arrays.asList("a|A|1", "b|B|2"))));
+        assertFalse(OrbitLogic.sameAppsSignature(sig,
+                OrbitLogic.appsSignature(Arrays.asList("a|A|1", "b|B|3"))));
+        assertFalse(OrbitLogic.sameAppsSignature(sig,
+                OrbitLogic.appsSignature(Arrays.asList("b|B|2", "a|A|1"))));
+        assertFalse(OrbitLogic.sameAppsSignature(sig,
+                OrbitLogic.appsSignature(Arrays.asList("a|A|1"))));
+        assertEquals("", OrbitLogic.appsSignature(null));
+        assertTrue(OrbitLogic.sameAppsSignature("", OrbitLogic.appsSignature(null)));
+    }
+
+    @Test public void categoriaErroDizQualRegraQuebrou() {
+        List<String> existentes = Arrays.asList("Desenhos");
+        assertNull(OrbitLogic.categoryNameError("Filmes", existentes));
+        assertTrue(OrbitLogic.categoryNameError("", existentes).contains("Digite um nome"));
+        assertTrue(OrbitLogic.categoryNameError("desenhos", existentes).contains("Já existe"));
+        assertTrue(OrbitLogic.categoryNameError("Vídeos", existentes).contains("já é uma aba"));
+        assertTrue(OrbitLogic.categoryNameError(
+                "Um nome de categoria bem longo demais", existentes).contains("longo demais"));
+        assertTrue(OrbitLogic.categoryNameError("A|B", existentes).contains("letras"));
+        // Erro e validade concordam.
+        assertNull(OrbitLogic.validCategoryName("desenhos", existentes));
+        assertEquals("Filmes", OrbitLogic.validCategoryName("Filmes", existentes));
+    }
 }

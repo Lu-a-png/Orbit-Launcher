@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/vers%C3%A3o-0.1.5-orange" alt="Versão 0.1.5">
+  <img src="https://img.shields.io/badge/vers%C3%A3o-0.1.6-orange" alt="Versão 0.1.6">
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-green" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Java-17-red" alt="Java 17">
   <img src="https://img.shields.io/badge/depend%C3%AAncias-zero-blue" alt="Zero dependências">

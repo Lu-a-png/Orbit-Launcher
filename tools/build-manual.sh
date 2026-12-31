@@ -17,7 +17,7 @@ sed 's|<manifest |<manifest package="br.com.orbitlauncher.app" |' \
 "$BT/aapt2" link -o "$OUT/resources.apk" -I "$ANDROID_JAR" \
   --manifest "$OUT/AndroidManifest.xml" \
   --java "$OUT/gen" --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 6 --version-name 0.1.5 \
+  --version-code 7 --version-name 0.1.6 \
   "$OUT"/flat/*.flat
 
 javac -source 17 -target 17 -cp "$ANDROID_JAR" -d "$OUT/classes" \

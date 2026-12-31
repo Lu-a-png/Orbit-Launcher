@@ -806,4 +806,70 @@ public final class OrbitLogic {
     public static boolean isFileManagerApp(String label, String pkg) {
         return matchesAny(label, pkg, FILE_MANAGER_NEEDLES);
     }
+
+    // ---------- 0.1.6: velocidade percebida (lógica pura) ----------
+
+    /** Janela da trava contra OK duplo em ações que abrem tela/app/diálogo. */
+    public static final long CLICK_GUARD_MS = 600L;
+
+    /**
+     * Aceita o clique se passou a janela desde o último aceito na mesma
+     * vista. Relógio andando para trás não trava o usuário.
+     */
+    public static boolean shouldAcceptClick(long lastClickMs, long nowMs, long windowMs) {
+        if (lastClickMs <= 0 || windowMs <= 0) return true;
+        if (nowMs < lastClickMs) return true;
+        return nowMs - lastClickMs >= windowMs;
+    }
+
+    /**
+     * Assinatura estável da lista de apps (pacote|rótulo|versão|atualização
+     * por item, na ordem exibida). Igual = nada mudou, não re-renderiza.
+     */
+    public static String appsSignature(List<String> entries) {
+        if (entries == null || entries.isEmpty()) return "";
+        return String.join("\n", entries);
+    }
+
+    public static boolean sameAppsSignature(String before, String after) {
+        if (before == null || after == null) return before == after;
+        return before.equals(after);
+    }
+
+    /**
+     * Erro do nome de categoria em português, para mostrar embaixo do campo
+     * enquanto digita; null quando o nome é válido. Mesmas regras de
+     * validCategoryName, mas dizendo qual regra quebrou.
+     */
+    public static String categoryNameError(String rawName, Collection<String> existingNames) {
+        String hint = "Até 24 caracteres, sem repetir uma aba. Ex.: Desenhos";
+        if (rawName == null || rawName.trim().isEmpty()) {
+            return "Digite um nome para a categoria. " + hint;
+        }
+        String name = rawName.trim().replaceAll("\\s+", " ");
+        if (name.length() > 24) {
+            return "Nome longo demais (" + name.length() + " de 24 caracteres). " + hint;
+        }
+        if (name.contains("|") || name.contains(",") || name.contains("[")
+                || name.contains("]") || name.contains("\"") || name.contains("\\")) {
+            return "Use só letras, números e espaços no nome. " + hint;
+        }
+        String normalized = normalize(name);
+        if (normalized.isEmpty()) {
+            return "Use letras ou números no nome. " + hint;
+        }
+        for (String reserved : RESERVED_CATEGORY_NAMES) {
+            if (reserved.equals(normalized)) {
+                return "“" + name + "” já é uma aba do Orbit. " + hint;
+            }
+        }
+        if (existingNames != null) {
+            for (String existing : existingNames) {
+                if (existing != null && normalize(existing).equals(normalized)) {
+                    return "Já existe uma categoria chamada “" + existing + "”. " + hint;
+                }
+            }
+        }
+        return null;
+    }
 }

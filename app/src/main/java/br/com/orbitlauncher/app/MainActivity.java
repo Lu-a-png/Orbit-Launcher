@@ -34,6 +34,8 @@ import android.os.StatFs;
 import android.os.storage.StorageManager;
 import android.os.storage.StorageVolume;
 import android.provider.Settings;
+import android.text.Editable;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -70,12 +72,13 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.WeakHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Orbit Launcher 0.1.5 — launcher leve estilo Tanix para o Hongtop P30 Pro.
+ * Orbit Launcher 0.1.6 — launcher leve estilo Tanix para o Hongtop P30 Pro.
  * Views programáticas, zero dependências e sem serviço em segundo plano.
  * Internet só para consultar/baixar atualização do repositório oficial.
  */
@@ -141,6 +144,15 @@ public class MainActivity extends Activity {
     private boolean restoringFocus = false;
     private boolean firstContentRegistered = false;
     private boolean freeingMemory = false;
+    // 0.1.6 velocidade percebida: trava de OK duplo por vista e assinatura
+    // da lista de apps para não re-renderizar à toa ao voltar.
+    private final Map<View, Long> lastClickByView = new WeakHashMap<>();
+    private String appsSignature = null;
+    private ScrollView personalizeScroll = null;
+    private FrameLayout undoBar = null;
+    private View undoButton = null;
+    private final Handler undoHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingUndoHide = null;
     // Brilho: baseline/confiança da trava da primeira escrita do sistema.
     private static final String PREF_BRIGHT_BASE_VALUE = "sysBrightBaseValue";
     private static final String PREF_BRIGHT_BASE_MODE = "sysBrightBaseMode";
@@ -156,6 +168,11 @@ public class MainActivity extends Activity {
     private static final String PREF_UPDATE_DISMISSED = "updateDismissedCode";
     private OrbitLogic.UpdateInfo pendingUpdate = null;
     private boolean checkingUpdate = false;
+    private final AtomicBoolean cancelUpdateCheck = new AtomicBoolean(false);
+    private HttpURLConnection activeCheckConnection = null;
+    private AlertDialog updateCheckingDialog = null;
+    private TextView updateCheckingMsg = null;
+    private int updateCheckGeneration = 0;
     private boolean downloadingUpdate = false;
     private final AtomicBoolean cancelUpdateDownload = new AtomicBoolean(false);
     private HttpURLConnection activeUpdateConnection = null;
@@ -213,6 +230,7 @@ public class MainActivity extends Activity {
 
         root = new FrameLayout(this);
         bgView = new ImageView(this);
+        bgView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         bgView.setScaleType(ImageView.ScaleType.CENTER_CROP);
         bgView.setImageResource(R.drawable.orbit_fundo);
         root.addView(bgView, new FrameLayout.LayoutParams(-1, -1));
@@ -329,10 +347,21 @@ public class MainActivity extends Activity {
     private void loadApps() {
         io.execute(() -> {
             List<AppEntry> found = queryApps();
+            List<String> entries = new ArrayList<>();
+            for (AppEntry app : found) {
+                entries.add(app.pkg + "|" + app.label + "|" + app.activity
+                        + "|" + app.versionCode + "|" + app.lastUpdateTime
+                        + "|" + app.firstInstallTime + "|" + app.appCategory);
+            }
+            String signature = OrbitLogic.appsSignature(entries);
             runOnUiThread(() -> {
+                boolean changed = !appsLoaded
+                        || !OrbitLogic.sameAppsSignature(appsSignature, signature);
                 apps = found;
+                appsSignature = signature;
                 appsLoaded = true;
-                render();
+                // Volta sem mudança: tela e foco ficam exatamente como estavam.
+                if (changed) render();
             });
         });
     }
@@ -555,11 +584,65 @@ public class MainActivity extends Activity {
         return d;
     }
 
+    /** Redução de movimento do sistema: escala de animação desligada. */
+    private boolean reducedMotion() {
+        try {
+            return Settings.Global.getFloat(getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Escala de foco curta; desligada quando o sistema pede menos movimento. */
+    private void focusScale(View view, boolean focused) {
+        if (reducedMotion()) {
+            view.animate().cancel();
+            view.setScaleX(1f);
+            view.setScaleY(1f);
+            return;
+        }
+        view.animate().scaleX(focused ? 1.03f : 1f).scaleY(focused ? 1.03f : 1f)
+                .setDuration(90).start();
+    }
+
+    /**
+     * Trava de OK duplo por vista (regra 7): o primeiro OK age e reage na
+     * hora; repetições dentro da janela são ignoradas.
+     */
+    private boolean acceptClick(View view) {
+        long now = System.currentTimeMillis();
+        Long last = lastClickByView.get(view);
+        if (!OrbitLogic.shouldAcceptClick(last == null ? 0 : last, now,
+                OrbitLogic.CLICK_GUARD_MS)) {
+            return false;
+        }
+        lastClickByView.put(view, now);
+        return true;
+    }
+
+    /** Estado apertado imediato: fundo/contorno existentes, sem animação nova. */
+    private void pressFeedback(View view) {
+        Palette p = palette();
+        boolean accent = "accent".equals(view.getTag());
+        view.setBackground(cardBg(accent ? p.accent : p.selected, true));
+        view.postDelayed(() -> {
+            boolean focused = view.hasFocus();
+            view.setBackground(cardBg(accent ? p.accent
+                    : (focused ? p.selected : p.card), focused));
+        }, 180);
+    }
+
     private void makeFocusable(View v, Runnable onClick, Runnable onLongClick) {
-        makeFocusable(v, null, onClick, onLongClick);
+        makeFocusable(v, null, onClick, onLongClick, true);
     }
 
     private void makeFocusable(View v, String focusKey, Runnable onClick, Runnable onLongClick) {
+        makeFocusable(v, focusKey, onClick, onLongClick, true);
+    }
+
+    private void makeFocusable(View v, String focusKey, Runnable onClick,
+                               Runnable onLongClick, boolean guardClick) {
         Palette p = palette();
         v.setId(View.generateViewId());
         v.setFocusable(true);
@@ -569,15 +652,25 @@ public class MainActivity extends Activity {
         v.setOnFocusChangeListener((view, hasFocus) -> {
             if (hasFocus && focusKey != null) desiredFocusKey = focusKey;
             view.setBackground(cardBg(hasFocus ? p.selected : p.card, hasFocus));
-            view.animate().scaleX(hasFocus ? 1.03f : 1f).scaleY(hasFocus ? 1.03f : 1f)
-                    .setDuration(90).start();
+            focusScale(view, hasFocus);
         });
         addHoverFocus(v);
         if (focusKey != null) registerFocusTarget(focusKey, v);
-        if (onClick != null) v.setOnClickListener(view -> onClick.run());
+        if (onClick != null) {
+            v.setOnClickListener(view -> {
+                if (guardClick && !acceptClick(view)) return;
+                pressFeedback(view);
+                onClick.run();
+            });
+        }
         if (onLongClick != null) {
             v.setLongClickable(true);
-            v.setOnLongClickListener(view -> { onLongClick.run(); return true; });
+            v.setOnLongClickListener(view -> {
+                if (!acceptClick(view)) return true;
+                pressFeedback(view);
+                onLongClick.run();
+                return true;
+            });
         }
     }
 
@@ -697,8 +790,14 @@ public class MainActivity extends Activity {
         String key = OrbitLogic.iconCacheFileName(
                 app.pkg, app.versionCode, app.lastUpdateTime);
         Drawable cached = iconCache.get(key);
-        if (cached != null) { iv.setImageDrawable(cached); return; }
-        iv.setImageResource(R.mipmap.ic_launcher);
+        if (cached != null) {
+            iv.setBackground(null);
+            iv.setImageDrawable(cached);
+            return;
+        }
+        // Placeholder neutro do mesmo tamanho, sem fingir ser outro app.
+        iv.setImageDrawable(null);
+        iv.setBackground(cardBg(palette().selected, false));
         iv.setTag(key);
         io.execute(() -> {
             Drawable icon = loadIconFromDiskOrPackage(app, key);
@@ -706,7 +805,10 @@ public class MainActivity extends Activity {
             if (iconCache.size() > 80) iconCache.clear();
             iconCache.put(key, icon);
             runOnUiThread(() -> {
-                if (key.equals(iv.getTag())) iv.setImageDrawable(icon);
+                if (key.equals(iv.getTag())) {
+                    iv.setBackground(null);
+                    iv.setImageDrawable(icon);
+                }
             });
         });
     }
@@ -729,7 +831,7 @@ public class MainActivity extends Activity {
             saveIconToDisk(dir, file, icon);
             return icon;
         } catch (Exception e) {
-            return null; // mantém ícone do Orbit como reserva
+            return null; // mantém o placeholder neutro
         }
     }
 
@@ -779,6 +881,7 @@ public class MainActivity extends Activity {
         tile.setPadding(dp(10), dp(12), dp(10), dp(12));
 
         ImageView iv = new ImageView(this);
+        iv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
         tile.addView(iv, new LinearLayout.LayoutParams(dp(iconDp), dp(iconDp)));
         loadIcon(iv, app);
@@ -804,6 +907,10 @@ public class MainActivity extends Activity {
         lp.topMargin = dp(8);
         tile.addView(label, lp);
 
+        boolean isNew = OrbitLogic.isNewApp(
+                app.firstInstallTime, System.currentTimeMillis());
+        tile.setContentDescription(app.label + (isNew ? ", novo" : "")
+                + ", abrir. Segurar OK para opções");
         makeFocusable(tile, focusKey, () -> launchApp(app), () -> showAppOptions(app));
         return tile;
     }
@@ -820,11 +927,13 @@ public class MainActivity extends Activity {
         tile.setPadding(dp(8), dp(10), dp(8), dp(10));
         TextView g = text(glyph, 26, p.accent, true);
         g.setGravity(Gravity.CENTER);
+        g.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         tile.addView(g);
         TextView l = text(label, 15, p.text, true);
         l.setGravity(Gravity.CENTER);
         l.setMaxLines(2);
         tile.addView(l);
+        tile.setContentDescription(label);
         makeFocusable(tile, focusKey, action, null);
         return tile;
     }
@@ -851,11 +960,10 @@ public class MainActivity extends Activity {
         focusTargets.clear();
         firstContentRegistered = false;
 
+        content.setContentDescription(null);
         renderTopBar();
         if (!appsLoaded) {
-            TextView loading = text("Carregando aplicativos…", 20, p.muted, false);
-            loading.setGravity(Gravity.CENTER);
-            content.addView(loading, new LinearLayout.LayoutParams(-1, 0, 1f));
+            renderSkeleton();
             restoreFocusSoon();
             return;
         }
@@ -897,14 +1005,39 @@ public class MainActivity extends Activity {
         restoreFocusSoon();
     }
 
+    /**
+     * Esqueleto da primeira carga: fileiras de blocos vazios do mesmo
+     * tamanho do início final, para a tela não pular quando os apps chegam.
+     */
+    private void renderSkeleton() {
+        Palette p = palette();
+        content.setContentDescription("Carregando aplicativos");
+        LinearLayout bigRow = row(1.55f);
+        float[] bigWeights = {1.4f, 1f, 1f, 1f};
+        for (int i = 0; i < bigWeights.length; i++) {
+            View block = new View(this);
+            block.setBackground(cardBg(p.card, false));
+            addToRow(bigRow, block, bigWeights[i], i == 0);
+        }
+        LinearLayout spacer = new LinearLayout(this);
+        content.addView(spacer, new LinearLayout.LayoutParams(-1, dp(14)));
+        LinearLayout small = row(0.85f);
+        for (int i = 0; i < 6; i++) {
+            View block = new View(this);
+            block.setBackground(cardBg(p.card, false));
+            addToRow(small, block, 1f, i == 0);
+        }
+    }
+
     private void renderTopBar() {
         Palette p = palette();
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        content.addView(bar, new LinearLayout.LayoutParams(-1, dp(52)));
+        content.addView(bar, 0, new LinearLayout.LayoutParams(-1, dp(52)));
 
         ImageView logo = new ImageView(this);
+        logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         logo.setImageResource(R.drawable.orbit_logo);
         logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         bar.addView(logo, new LinearLayout.LayoutParams(dp(150), dp(46)));
@@ -958,6 +1091,13 @@ public class MainActivity extends Activity {
         bar.addView(quick);
     }
 
+    /** Recria só a barra superior (toggle de relógio/status), foco fica onde está. */
+    private void refreshTopBar() {
+        if (content.getChildCount() > 0) content.removeViewAt(0);
+        clockView = null;
+        renderTopBar();
+    }
+
     private void addTab(LinearLayout tabsRow, String label,
                         Screen target, String categoryName) {
         Palette p = palette();
@@ -966,6 +1106,7 @@ public class MainActivity extends Activity {
         boolean active = activeTabId().equals(tabId);
         String focusKey = "tab:" + tabId;
         TextView tab = text(label, 17, active ? p.onAccent : p.muted, active);
+        tab.setContentDescription("Aba " + label + (active ? ", atual" : ""));
         tab.setGravity(Gravity.CENTER);
         tab.setSingleLine(true);
         tab.setPadding(dp(18), dp(8), dp(18), dp(8));
@@ -989,6 +1130,8 @@ public class MainActivity extends Activity {
         addHoverFocus(tab);
         registerFocusTarget(focusKey, tab);
         tab.setOnClickListener(v -> {
+            if (!acceptClick(v)) return;
+            applyPillStyle(tab, p, true, true);
             currentCategory = categoryName;
             goToScreen(target, focusKey);
         });
@@ -1008,6 +1151,7 @@ public class MainActivity extends Activity {
     }
 
     private void makePillFocusable(TextView t, String focusKey, Palette p, Runnable action) {
+        t.setContentDescription(t.getText());
         t.setId(View.generateViewId());
         t.setFocusable(true);
         t.setFocusableInTouchMode(true);
@@ -1019,7 +1163,11 @@ public class MainActivity extends Activity {
         });
         addHoverFocus(t);
         registerFocusTarget(focusKey, t);
-        t.setOnClickListener(v -> action.run());
+        t.setOnClickListener(v -> {
+            if (!acceptClick(v)) return;
+            applyPillStyle(t, p, true, true);
+            action.run();
+        });
     }
 
     private boolean hasRemovableStorage() {
@@ -1091,8 +1239,12 @@ public class MainActivity extends Activity {
                 this::openAndroidSettings), 1f, false);
         addToRow(small, actionTile("◐", "Liberar memória", "home:memoria",
                 this::freeMemory), 1f, false);
-        addToRow(small, actionTile("+", "Adicionar", "home:adicionar",
-                () -> goToScreen(Screen.ADD, "content:first")), 1f, false);
+        // "Adicionar" já está na fileira de favoritos; aqui só quando ela
+        // está vazia e o botão de lá não aparece.
+        if (favs.isEmpty()) {
+            addToRow(small, actionTile("+", "Adicionar", "home:adicionar",
+                    () -> goToScreen(Screen.ADD, "content:first")), 1f, false);
+        }
     }
 
     private void renderEmpty(String title, String emptyMsg) {
@@ -1153,11 +1305,15 @@ public class MainActivity extends Activity {
         for (AppEntry app : list) {
             View tile = appTile(app, iconDp, textSp);
             if (addMode) {
+                tile.setContentDescription(app.label + ", fixar no início");
                 tile.setOnClickListener(v -> {
+                    if (!acceptClick(v)) return;
+                    pressFeedback(v);
                     List<String> favs = favoritePkgs();
                     if (favs.isEmpty()) {
                         for (AppEntry f : favorites()) favs.add(f.pkg);
                     }
+                    List<String> before = new ArrayList<>(favs);
                     List<String> updated = OrbitLogic.addFavorite(favs, app.pkg);
                     if (updated == null) {
                         Toast.makeText(this, "Início cheio: já são "
@@ -1167,8 +1323,12 @@ public class MainActivity extends Activity {
                         return;
                     }
                     saveFavorites(updated);
-                    Toast.makeText(this, app.label + " fixado no início", Toast.LENGTH_SHORT).show();
                     goToScreen(Screen.HOME, "app:" + app.pkg);
+                    showUndo(app.label + " fixado no início.", () -> {
+                        saveFavorites(before);
+                        render();
+                        toast("Desfeito.");
+                    });
                 });
             }
             GridLayout.LayoutParams lp = new GridLayout.LayoutParams();
@@ -1187,10 +1347,15 @@ public class MainActivity extends Activity {
     }
 
     private View listButton(String label, String subtitle, Runnable action) {
-        return listButton(label, subtitle, null, action);
+        return listButton(label, subtitle, null, action, true);
     }
 
     private View listButton(String label, String subtitle, String focusKey, Runnable action) {
+        return listButton(label, subtitle, focusKey, action, true);
+    }
+
+    private View listButton(String label, String subtitle, String focusKey,
+                            Runnable action, boolean guardClick) {
         Palette p = palette();
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -1199,11 +1364,22 @@ public class MainActivity extends Activity {
         if (subtitle != null && !subtitle.isEmpty()) {
             box.addView(text(subtitle, 14, p.muted, false));
         }
-        makeFocusable(box, focusKey, action, null);
+        box.setContentDescription(label
+                + (subtitle != null && !subtitle.isEmpty() ? ". " + subtitle : ""));
+        makeFocusable(box, focusKey, action, null, guardClick);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.bottomMargin = dp(12);
         box.setLayoutParams(lp);
         return box;
+    }
+
+    /** Toggle do Personalizar: muda só o rótulo, sem reconstruir a tela. */
+    private void setListButtonLabel(View box, String label) {
+        if (box instanceof LinearLayout
+                && ((LinearLayout) box).getChildAt(0) instanceof TextView) {
+            ((TextView) ((LinearLayout) box).getChildAt(0)).setText(label);
+        }
+        box.setContentDescription(label);
     }
 
     private void renderProjector(String title) {
@@ -1211,10 +1387,8 @@ public class MainActivity extends Activity {
         content.addView(text(title, 26, p.text, true),
                 new LinearLayout.LayoutParams(-1, dp(48)));
         TextView note = text(
-                "Entradas HDMI, foco e trapézio são controlados pelo sistema do projetor. "
-                        + "Brilho do projetor abre a tela de imagem/brilho do fabricante "
-                        + "quando ela existe; senão, o launcher nativo do Hongtop. "
-                        + "Sem fingir controles que o Android não expõe.",
+                "HDMI, foco e trapézio são do sistema do projetor; "
+                        + "brilho abre a tela do fabricante ou o launcher nativo.",
                 16, p.muted, false);
         LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(-1, -2);
         nlp.bottomMargin = dp(18);
@@ -1271,6 +1445,7 @@ public class MainActivity extends Activity {
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFocusable(false);
+        personalizeScroll = scroll;
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(col);
@@ -1296,39 +1471,59 @@ public class MainActivity extends Activity {
             TextView name = text(pal.name + (idx == current ? " ✓" : ""), 14, p.text, idx == current);
             name.setGravity(Gravity.CENTER);
             tile.addView(name);
+            tile.setContentDescription("Paleta " + pal.name
+                    + (idx == current ? ", atual" : ""));
             makeFocusable(tile, "personalizar:paleta:" + idx, () -> {
                 prefs.edit().putInt("palette", idx).apply();
                 desiredFocusKey = "personalizar:paleta:" + idx;
+                int scrollY = personalizeScroll != null
+                        ? personalizeScroll.getScrollY() : 0;
                 render();
-            }, null);
+                if (personalizeScroll != null) {
+                    personalizeScroll.post(() -> personalizeScroll.scrollTo(0, scrollY));
+                }
+            }, null, false);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1f);
             if (i > 0) lp.leftMargin = dp(12);
             palRow.addView(tile, lp);
         }
 
-        col.addView(listButton(
+        final View[] statusBtn = new View[1];
+        statusBtn[0] = listButton(
                 "Relógio e status: " + (prefs.getBoolean("showStatus", true) ? "mostrando" : "oculto"),
                 "Wi-Fi, USB e hora na barra superior", "personalizar:status",
                 () -> {
-                    prefs.edit().putBoolean("showStatus",
-                            !prefs.getBoolean("showStatus", true)).apply();
-                    render();
-                }));
-        col.addView(listButton(
+                    boolean show = !prefs.getBoolean("showStatus", true);
+                    prefs.edit().putBoolean("showStatus", show).apply();
+                    setListButtonLabel(statusBtn[0],
+                            "Relógio e status: " + (show ? "mostrando" : "oculto"));
+                    refreshTopBar();
+                }, false);
+        col.addView(statusBtn[0]);
+        final View[] bgBtn = new View[1];
+        bgBtn[0] = listButton(
                 "Fundo Orbit: " + (prefs.getBoolean("showBg", true) ? "ligado" : "desligado"),
                 "Imagem orbital atrás dos blocos", "personalizar:fundo",
                 () -> {
-                    prefs.edit().putBoolean("showBg", !prefs.getBoolean("showBg", true)).apply();
-                    render();
-                }));
-        col.addView(listButton(
+                    boolean show = !prefs.getBoolean("showBg", true);
+                    prefs.edit().putBoolean("showBg", show).apply();
+                    setListButtonLabel(bgBtn[0],
+                            "Fundo Orbit: " + (show ? "ligado" : "desligado"));
+                    bgView.setVisibility(show ? View.VISIBLE : View.GONE);
+                }, false);
+        col.addView(bgBtn[0]);
+        final View[] blockBtn = new View[1];
+        blockBtn[0] = listButton(
                 "Tamanho dos blocos: " + OrbitLogic.blockSizeName(blockSize()),
                 "Pequeno, médio ou grande — grade de apps e favoritos",
                 "personalizar:blocos",
                 () -> {
-                    prefs.edit().putInt("blockSize", (blockSize() + 1) % 3).apply();
-                    render();
-                }));
+                    int next = (blockSize() + 1) % 3;
+                    prefs.edit().putInt("blockSize", next).apply();
+                    setListButtonLabel(blockBtn[0], "Tamanho dos blocos: "
+                            + OrbitLogic.blockSizeName(next));
+                }, false);
+        col.addView(blockBtn[0]);
         col.addView(listButton(
                 "Apps ocultos (" + hiddenPkgs().size() + ")",
                 "Ver e desocultar apps escondidos da grade", "personalizar:ocultos",
@@ -1339,24 +1534,29 @@ public class MainActivity extends Activity {
                 this::showCategoriesManager));
         int saverMinutes = OrbitLogic.clampScreensaverMinutes(
                 prefs.getInt("screensaverMinutes", 0));
-        col.addView(listButton(
+        final View[] saverBtn = new View[1];
+        saverBtn[0] = listButton(
                 "Protetor de tela: " + (saverMinutes == 0
                         ? "desligado" : saverMinutes + " min sem mexer"),
                 "Tela preta com relógio se movendo; qualquer tecla volta",
                 "personalizar:protetor",
                 () -> {
+                    int currentSaver = OrbitLogic.clampScreensaverMinutes(
+                            prefs.getInt("screensaverMinutes", 0));
                     int[] options = {0, 2, 5, 10};
                     int next = 0;
                     for (int i = 0; i < options.length; i++) {
-                        if (options[i] == saverMinutes) {
+                        if (options[i] == currentSaver) {
                             next = options[(i + 1) % options.length];
                             break;
                         }
                     }
                     prefs.edit().putInt("screensaverMinutes", next).apply();
+                    setListButtonLabel(saverBtn[0], "Protetor de tela: "
+                            + (next == 0 ? "desligado" : next + " min sem mexer"));
                     resetIdleTimer();
-                    render();
-                }));
+                }, false);
+        col.addView(saverBtn[0]);
         col.addView(listButton("Exportar backup",
                 "Salvar favoritos, ocultos, categorias e ajustes em arquivo",
                 "personalizar:exportar", this::startExportBackup));
@@ -1373,29 +1573,36 @@ public class MainActivity extends Activity {
                 "Preto e laranja, relógio e fundo ligados, blocos grandes, favoritos padrão. "
                         + "O brilho original salvo e a atualização dispensada são preservados.",
                 "personalizar:restaurar",
-                () -> {
-                    // Baseline/confiança do brilho são segurança, não enfeite:
-                    // preservar para "Restaurar brilho original" continuar possível.
-                    int baseValue = prefs.getInt(PREF_BRIGHT_BASE_VALUE, -1);
-                    int baseMode = prefs.getInt(PREF_BRIGHT_BASE_MODE, -1);
-                    boolean trusted = prefs.getBoolean(PREF_BRIGHT_TRUSTED, false);
-                    long dismissedUpdate = prefs.getLong(PREF_UPDATE_DISMISSED, 0);
-                    long lastUpdateCheck = prefs.getLong(PREF_UPDATE_LAST_CHECK, 0);
-                    SharedPreferences.Editor editor = prefs.edit().clear();
-                    if (baseValue >= 0) editor.putInt(PREF_BRIGHT_BASE_VALUE, baseValue);
-                    if (baseMode >= 0) editor.putInt(PREF_BRIGHT_BASE_MODE, baseMode);
-                    editor.putBoolean(PREF_BRIGHT_TRUSTED, trusted);
-                    if (dismissedUpdate > 0) {
-                        editor.putLong(PREF_UPDATE_DISMISSED, dismissedUpdate);
-                    }
-                    if (lastUpdateCheck > 0) {
-                        editor.putLong(PREF_UPDATE_LAST_CHECK, lastUpdateCheck);
-                    }
-                    editor.apply();
-                    applyBrightness();
-                    Toast.makeText(this, "Padrões restaurados", Toast.LENGTH_SHORT).show();
-                    goToScreen(Screen.HOME, "content:first");
-                }));
+                () -> showConfirmDialog("Restaurar padrões?",
+                        "Favoritos, apps ocultos, categorias, paleta e ajustes "
+                                + "voltam ao padrão e não dá para desfazer. "
+                                + "O brilho original salvo e a atualização "
+                                + "dispensada são preservados.",
+                        "Restaurar", this::restoreDefaults)));
+    }
+
+    private void restoreDefaults() {
+        // Baseline/confiança do brilho são segurança, não enfeite:
+        // preservar para "Restaurar brilho original" continuar possível.
+        int baseValue = prefs.getInt(PREF_BRIGHT_BASE_VALUE, -1);
+        int baseMode = prefs.getInt(PREF_BRIGHT_BASE_MODE, -1);
+        boolean trusted = prefs.getBoolean(PREF_BRIGHT_TRUSTED, false);
+        long dismissedUpdate = prefs.getLong(PREF_UPDATE_DISMISSED, 0);
+        long lastUpdateCheck = prefs.getLong(PREF_UPDATE_LAST_CHECK, 0);
+        SharedPreferences.Editor editor = prefs.edit().clear();
+        if (baseValue >= 0) editor.putInt(PREF_BRIGHT_BASE_VALUE, baseValue);
+        if (baseMode >= 0) editor.putInt(PREF_BRIGHT_BASE_MODE, baseMode);
+        editor.putBoolean(PREF_BRIGHT_TRUSTED, trusted);
+        if (dismissedUpdate > 0) {
+            editor.putLong(PREF_UPDATE_DISMISSED, dismissedUpdate);
+        }
+        if (lastUpdateCheck > 0) {
+            editor.putLong(PREF_UPDATE_LAST_CHECK, lastUpdateCheck);
+        }
+        editor.apply();
+        applyBrightness();
+        Toast.makeText(this, "Padrões restaurados", Toast.LENGTH_SHORT).show();
+        goToScreen(Screen.HOME, "content:first");
     }
 
     // ---------- diálogos e protetor de tela ----------
@@ -1628,6 +1835,7 @@ public class MainActivity extends Activity {
         input.setTextColor(p.text);
         input.setHint("Nome da categoria");
         input.setHintTextColor(p.muted);
+        input.setContentDescription("Nome da categoria");
         if (currentName != null) {
             input.setText(currentName);
             input.setSelection(currentName.length());
@@ -1635,6 +1843,31 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(620), -2);
         ilp.topMargin = dp(14);
         col.addView(input, ilp);
+        // Mensagem fixa embaixo do campo, atualizada ao digitar (regra 3).
+        TextView error = text("", 14, p.accent, false);
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(dp(620), -2);
+        elp.topMargin = dp(8);
+        col.addView(error, elp);
+        Runnable validate = () -> {
+            List<String> existing = new ArrayList<>(categories().keySet());
+            existing.remove(currentName);
+            String problem = OrbitLogic.categoryNameError(
+                    input.getText().toString(), existing);
+            error.setText(problem != null ? problem
+                    : "Até 24 caracteres, sem repetir uma aba. Ex.: Desenhos");
+            error.setTextColor(problem != null ? p.accent : p.muted);
+        };
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
+                validate.run();
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        input.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) validate.run();
+        });
+        validate.run();
         AlertDialog dialog = new AlertDialog.Builder(this).setView(col).create();
         col.addView(dialogButton("Salvar", () -> {
             List<String> existing = new ArrayList<>(categories().keySet());
@@ -1642,8 +1875,8 @@ public class MainActivity extends Activity {
             String valid = OrbitLogic.validCategoryName(
                     input.getText().toString(), existing);
             if (valid == null) {
-                toast("Nome inválido ou repetido. Use até 24 caracteres, "
-                        + "sem repetir uma aba que já existe.");
+                validate.run();
+                input.requestFocus();
                 return;
             }
             dialog.dismiss();
@@ -1678,10 +1911,12 @@ public class MainActivity extends Activity {
             dialog.dismiss();
             confirmed.run();
         }));
-        col.addView(dialogButton("Cancelar", dialog::dismiss));
+        View cancel = dialogButton("Cancelar", dialog::dismiss);
+        col.addView(cancel);
         dialog.setCanceledOnTouchOutside(true);
         showTracked(dialog);
-        focusFirstIn(col);
+        // Foco nasce na opção segura: OK reflexo não confirma destruição.
+        cancel.post(cancel::requestFocus);
     }
 
     private void showMoveToCategory(AppEntry app) {
@@ -1691,13 +1926,18 @@ public class MainActivity extends Activity {
         String current = categoryOf(app.pkg);
         if (current != null) {
             col.addView(dialogButton("Tirar da categoria " + current, () -> {
+                List<String> before = OrbitLogic.categoryList(categories());
                 Map<String, List<String>> map = categories();
                 List<String> pkgs = map.get(current);
                 if (pkgs != null) pkgs.remove(app.pkg);
                 saveCategories(map);
                 if (holder[0] != null) holder[0].dismiss();
-                toast(app.label + " saiu de " + current + ".");
                 render();
+                showUndo(app.label + " saiu de " + current + ".", () -> {
+                    saveCategories(OrbitLogic.categoryMap(before));
+                    render();
+                    toast("Desfeito.");
+                });
             }));
         }
         for (String name : categories().keySet()) {
@@ -1724,6 +1964,7 @@ public class MainActivity extends Activity {
     }
 
     private void moveAppToCategory(AppEntry app, String target) {
+        List<String> before = OrbitLogic.categoryList(categories());
         Map<String, List<String>> map = categories();
         for (List<String> pkgs : map.values()) pkgs.remove(app.pkg);
         List<String> pkgs = map.get(target);
@@ -1733,8 +1974,12 @@ public class MainActivity extends Activity {
         }
         if (!pkgs.contains(app.pkg)) pkgs.add(app.pkg);
         saveCategories(map);
-        toast(app.label + " agora está em " + target + ".");
         render();
+        showUndo(app.label + " agora está em " + target + ".", () -> {
+            saveCategories(OrbitLogic.categoryMap(before));
+            render();
+            toast("Desfeito.");
+        });
     }
 
     // Backup via seletor de arquivos do Android (sem permissão nova).
@@ -1781,6 +2026,8 @@ public class MainActivity extends Activity {
         Uri uri = data.getData();
         if (requestCode == REQ_EXPORT_BACKUP) {
             String json = OrbitLogic.serializeBackup(currentBackupData());
+            ProgressDialog progress = showProgressDialog(
+                    "Exportar backup", "Gravando o arquivo…");
             io.execute(() -> {
                 String error = null;
                 try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
@@ -1791,15 +2038,19 @@ public class MainActivity extends Activity {
                     error = "Não foi possível gravar o backup no arquivo escolhido.";
                 }
                 String finalError = error;
+                progress.dismiss();
                 runOnUiThread(() -> toast(finalError != null ? finalError
                         : "Backup exportado: favoritos, ocultos, categorias e ajustes."));
             });
         } else if (requestCode == REQ_IMPORT_BACKUP) {
+            ProgressDialog progress = showProgressDialog(
+                    "Importar backup", "Lendo o arquivo…");
             io.execute(() -> {
                 OrbitLogic.BackupData parsed = null;
                 String error = null;
                 try {
                     String content = readTextFromUri(uri);
+                    progress.setStage("Conferindo o backup…");
                     parsed = OrbitLogic.parseBackup(content);
                 } catch (IllegalArgumentException e) {
                     error = e.getMessage();
@@ -1808,6 +2059,7 @@ public class MainActivity extends Activity {
                 }
                 OrbitLogic.BackupData finalParsed = parsed;
                 String finalError = error;
+                progress.dismiss();
                 runOnUiThread(() -> {
                     if (finalError != null || finalParsed == null) {
                         showUpdateMessageDialog("Backup não importado",
@@ -1882,8 +2134,9 @@ public class MainActivity extends Activity {
 
         col.addView(dialogButton("Abrir", () -> { dialog.dismiss(); launchApp(app); }));
         col.addView(dialogButton(isFav ? "Desafixar do início" : "Fixar no início", () -> {
-            List<String> list = favoritePkgs();
-            if (list.isEmpty()) for (AppEntry f : favorites()) list.add(f.pkg);
+            List<String> before = favoritePkgs();
+            if (before.isEmpty()) for (AppEntry f : favorites()) before.add(f.pkg);
+            List<String> list = new ArrayList<>(before);
             if (list.contains(app.pkg)) {
                 list = OrbitLogic.toggle(list, app.pkg);
             } else {
@@ -1898,6 +2151,12 @@ public class MainActivity extends Activity {
             saveFavorites(list);
             dialog.dismiss();
             render();
+            showUndo(app.label + (list.contains(app.pkg)
+                    ? " fixado no início." : " desafixado do início."), () -> {
+                saveFavorites(before);
+                render();
+                toast("Desfeito.");
+            });
         }));
         if (isFav) {
             col.addView(dialogButton("Mover favorito para a esquerda", () -> {
@@ -1909,15 +2168,20 @@ public class MainActivity extends Activity {
         }
         boolean hidden = isHidden(app);
         col.addView(dialogButton(hidden ? "Desocultar app" : "Ocultar app", () -> {
-            List<String> list = hiddenPkgs();
+            List<String> before = hiddenPkgs();
+            List<String> list = new ArrayList<>(before);
             if (hidden) list.remove(app.pkg);
             else if (!list.contains(app.pkg)) list.add(app.pkg);
             saveHidden(list);
             dialog.dismiss();
-            toast(hidden ? app.label + " voltou para a grade."
-                    : app.label + " oculto. Para voltar: Personalizar › Apps ocultos.");
             desiredFocusKey = "content:first";
             render();
+            showUndo(hidden ? app.label + " voltou para a grade."
+                    : app.label + " oculto.", () -> {
+                saveHidden(before);
+                render();
+                toast("Desfeito.");
+            });
         }));
         String currentCat = categoryOf(app.pkg);
         col.addView(dialogButton("Mover para categoria"
@@ -1948,6 +2212,56 @@ public class MainActivity extends Activity {
         focusFirstIn(col);
     }
 
+    /**
+     * Aviso com Desfazer focável por alguns segundos (regra 6): ação simples
+     * e reversível aplica na hora, mas errar o app não exige caçar o caminho
+     * de volta. Some sozinho e devolve o foco para a tela.
+     */
+    private void showUndo(String message, Runnable undo) {
+        hideUndo(false);
+        Palette p = palette();
+        FrameLayout bar = new FrameLayout(this);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(20), dp(12), dp(12), dp(12));
+        row.setBackground(cardBg(p.selected, true));
+        TextView msg = text(message, 16, p.text, false);
+        row.addView(msg, new LinearLayout.LayoutParams(0, -2, 1f));
+        TextView undoBtn = text("Desfazer", 16, p.accent, true);
+        undoBtn.setGravity(Gravity.CENTER);
+        undoBtn.setPadding(dp(18), dp(10), dp(18), dp(10));
+        undoBtn.setContentDescription("Desfazer: " + message);
+        makeFocusable(undoBtn, () -> {
+            hideUndo(false);
+            undo.run();
+        }, null);
+        row.addView(undoBtn);
+        FrameLayout.LayoutParams rowLp = new FrameLayout.LayoutParams(
+                dp(760), -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        rowLp.bottomMargin = dp(28);
+        bar.addView(row, rowLp);
+        root.addView(bar, new FrameLayout.LayoutParams(-1, -1));
+        undoBar = bar;
+        undoButton = undoBtn;
+        undoBtn.post(undoBtn::requestFocus);
+        pendingUndoHide = () -> hideUndo(true);
+        undoHandler.postDelayed(pendingUndoHide, 6000);
+        resetIdleTimer();
+    }
+
+    private void hideUndo(boolean restoreFocus) {
+        if (pendingUndoHide != null) {
+            undoHandler.removeCallbacks(pendingUndoHide);
+            pendingUndoHide = null;
+        }
+        boolean undoHadFocus = undoButton != null && undoButton.hasFocus();
+        if (undoBar != null && root != null) root.removeView(undoBar);
+        undoBar = null;
+        undoButton = null;
+        if (restoreFocus && undoHadFocus) restoreFocusSoon();
+    }
+
     private void moveFavorite(AppEntry app, int delta) {
         List<String> list = favoritePkgs();
         if (list.isEmpty()) for (AppEntry f : favorites()) list.add(f.pkg);
@@ -1960,6 +2274,7 @@ public class MainActivity extends Activity {
         Palette p = palette();
         TextView t = text(label, 18, p.text, false);
         t.setPadding(dp(16), dp(14), dp(16), dp(14));
+        t.setContentDescription(label);
         makeFocusable(t, action, null);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = dp(10);
@@ -1995,36 +2310,41 @@ public class MainActivity extends Activity {
         scroll.addView(col, new ScrollView.LayoutParams(dp(700), -2));
         AlertDialog dialog = new AlertDialog.Builder(this).setView(scroll).create();
 
+        // Volume e brilho primeiro (uso mais comum); botões entram depois,
+        // neste recipiente adicionado ao fim da montagem.
+        LinearLayout buttonsCol = new LinearLayout(this);
+        buttonsCol.setOrientation(LinearLayout.VERTICAL);
         long[] mem = memorySnapshot();
-        col.addView(dialogButton("Liberar memória · "
+        buttonsCol.addView(dialogButton("Liberar memória · "
                 + OrbitLogic.formatMb(mem[0]) + " livres de "
                 + OrbitLogic.formatMb(mem[1]), () -> {
             dialog.dismiss();
             freeMemory();
         }));
-        col.addView(dialogButton("Brilho do projetor", () -> {
+        buttonsCol.addView(dialogButton("Brilho do projetor", () -> {
             dialog.dismiss();
             openProjectorBrightness(true);
         }));
-        col.addView(dialogButton("Wi-Fi", () -> { dialog.dismiss(); openWifi(); }));
-        col.addView(dialogButton("Bluetooth", () -> {
+        buttonsCol.addView(dialogButton("Wi-Fi", () -> { dialog.dismiss(); openWifi(); }));
+        buttonsCol.addView(dialogButton("Bluetooth", () -> {
             dialog.dismiss();
             openBluetoothSettings();
         }));
-        col.addView(dialogButton("Personalizar o Orbit", () -> {
+        buttonsCol.addView(dialogButton("Personalizar o Orbit", () -> {
             dialog.dismiss();
             goToScreen(Screen.PERSONALIZE,
                     "personalizar:paleta:" + prefs.getInt("palette", 3));
         }));
-        col.addView(dialogButton("Ajustes do Android", () -> {
+        buttonsCol.addView(dialogButton("Ajustes do Android", () -> {
             dialog.dismiss(); openAndroidSettings();
         }));
-        col.addView(dialogButton("Verificar atualização · versão "
+        buttonsCol.addView(dialogButton("Verificar atualização · versão "
                 + installedVersionName(), () -> {
             dialog.dismiss();
             checkForUpdate(true);
         }));
 
+        final SeekBar[] volumeBar = new SeekBar[1];
         int audioMax = 0;
         int audioCur = 0;
         if (audio != null) {
@@ -2043,6 +2363,8 @@ public class MainActivity extends Activity {
             vlp.topMargin = dp(16);
             col.addView(volLabel, vlp);
             SeekBar vol = new SeekBar(this);
+            volumeBar[0] = vol;
+            vol.setContentDescription("Volume");
             makeSeekBarFocusable(vol);
             vol.setMax(max);
             vol.setProgress(cur);
@@ -2068,6 +2390,7 @@ public class MainActivity extends Activity {
         blp.topMargin = dp(12);
         col.addView(brightLabel, blp);
         SeekBar brightBar = new SeekBar(this);
+        brightBar.setContentDescription("Brilho só do Orbit");
         makeSeekBarFocusable(brightBar);
         brightBar.setMax(90);
         brightBar.setProgress(Math.max(0, Math.round(bright * 100) - 10));
@@ -2082,13 +2405,18 @@ public class MainActivity extends Activity {
             @Override public void onStopTrackingTouch(SeekBar sb) {}
         });
         col.addView(brightBar);
-        TextView orbitNote = text("Só escurece a tela do Orbit; não muda o projetor nem outros apps.",
+        TextView orbitNote = text("Só a tela do Orbit; não muda o projetor.",
                 13, p.muted, false);
         col.addView(orbitNote);
+        col.addView(buttonsCol);
 
         dialog.setCanceledOnTouchOutside(true);
         showTracked(dialog);
-        focusFirstIn(col);
+        if (volumeBar[0] != null) {
+            volumeBar[0].post(volumeBar[0]::requestFocus);
+        } else {
+            focusFirstIn(buttonsCol);
+        }
     }
 
     // ---------- brilho camada 2: slider do sistema com trava ----------
@@ -2136,15 +2464,14 @@ public class MainActivity extends Activity {
         col.addView(label, lp);
 
         SeekBar bar = new SeekBar(this);
+        bar.setContentDescription("Brilho do sistema");
         makeSeekBarFocusable(bar);
         bar.setMax(100);
         bar.setProgress(OrbitLogic.systemBrightnessToPercent(readSystemBrightness()));
         col.addView(bar);
 
-        TextView note = text("Mexe na configuração de brilho do Android (piso "
-                + OrbitLogic.SYSTEM_BRIGHTNESS_FLOOR + " de 255 para não apagar a imagem). "
-                + "Pode não chegar à lâmpada neste firmware; o teste é abrir um app "
-                + "de streaming e ver se o nível acompanha fora do Orbit.",
+        TextView note = text("Brilho do Android, com piso de "
+                + OrbitLogic.SYSTEM_BRIGHTNESS_FLOOR + " de 255 para não apagar a imagem.",
                 13, p.muted, false);
         col.addView(note);
 
@@ -2345,11 +2672,13 @@ public class MainActivity extends Activity {
             label.setText(systemBrightnessLabelText());
             toast("Brilho do sistema mantido: " + readSystemBrightness() + " de 255.");
         }));
-        col.addView(dialogButton("Voltar ao anterior", revert));
+        View back = dialogButton("Voltar ao anterior", revert);
+        col.addView(back);
         dialog.setCanceledOnTouchOutside(false);
         dialog.setOnCancelListener(d -> revert.run());
         showTracked(dialog);
-        focusFirstIn(col);
+        // Foco na opção segura; confirmar exige navegar até "Consigo ver".
+        back.post(back::requestFocus);
         brightnessHandler.postDelayed(tick[0], 1000);
     }
 
@@ -2532,7 +2861,8 @@ public class MainActivity extends Activity {
     private void freeMemory() {
         if (freeingMemory) return;
         freeingMemory = true;
-        toast("Liberando memória…");
+        ProgressDialog progress = showProgressDialog("Liberar memória",
+                "Encerrando apps em segundo plano…");
         io.execute(() -> {
             long[] before = memorySnapshot();
             iconCache.clear();
@@ -2561,6 +2891,7 @@ public class MainActivity extends Activity {
                 }
             }
             System.gc();
+            progress.setStage("Medindo o resultado…");
             sleepQuietly(450);
             long[] after = memorySnapshot();
             if (Math.abs(OrbitLogic.toMb(after[0]) - OrbitLogic.toMb(before[0])) < 5) {
@@ -2568,6 +2899,7 @@ public class MainActivity extends Activity {
                 after = memorySnapshot();
             }
             long[] finalAfter = after;
+            progress.dismiss();
             runOnUiThread(() -> {
                 freeingMemory = false;
                 showMemoryResult(before, finalAfter, requested);
@@ -2694,6 +3026,7 @@ public class MainActivity extends Activity {
         now.setSingleLine(true);
         now.setPadding(dp(20), dp(12), dp(20), dp(12));
         makeFocusable(now, "update:now", () -> showUpdatePopup(info), null);
+        now.setTag("accent");
         now.setBackground(cardBg(p.accent, false));
         now.setOnFocusChangeListener((v, hasFocus) -> {
             if (hasFocus) desiredFocusKey = "update:now";
@@ -2702,8 +3035,7 @@ public class MainActivity extends Activity {
             d.setCornerRadius(dp(14));
             if (hasFocus) d.setStroke(dp(3), Color.WHITE);
             v.setBackground(d);
-            v.animate().scaleX(hasFocus ? 1.03f : 1f)
-                    .scaleY(hasFocus ? 1.03f : 1f).setDuration(90).start();
+            focusScale(v, hasFocus);
         });
         LinearLayout.LayoutParams nowLp = new LinearLayout.LayoutParams(-2, -2);
         nowLp.leftMargin = dp(10);
@@ -2735,19 +3067,34 @@ public class MainActivity extends Activity {
             return;
         }
         checkingUpdate = true;
+        cancelUpdateCheck.set(false);
+        final int generation = ++updateCheckGeneration;
         prefs.edit().putLong(PREF_UPDATE_LAST_CHECK, System.currentTimeMillis()).apply();
-        if (manual) showUpdateCheckingDialog();
+        if (manual) showUpdateCheckingDialog(generation);
         io.execute(() -> {
             try {
-                OrbitLogic.UpdateInfo info = fetchUpdateInfo();
+                OrbitLogic.UpdateInfo info = fetchUpdateInfo(stage ->
+                        runOnUiThread(() -> {
+                            if (generation == updateCheckGeneration
+                                    && updateCheckingDialog != null
+                                    && updateCheckingDialog.isShowing()
+                                    && updateCheckingMsg != null) {
+                                updateCheckingMsg.setText("Versão instalada: "
+                                        + installedVersionName() + "\n" + stage);
+                            }
+                        }));
                 runOnUiThread(() -> {
+                    if (generation != updateCheckGeneration || cancelUpdateCheck.get()) return;
                     checkingUpdate = false;
+                    dismissUpdateCheckingDialog();
                     handleUpdateCheckResult(info, manual);
                 });
             } catch (Exception e) {
                 String message = updateErrorMessage(e);
                 runOnUiThread(() -> {
+                    if (generation != updateCheckGeneration || cancelUpdateCheck.get()) return;
                     checkingUpdate = false;
+                    dismissUpdateCheckingDialog();
                     updateStatusText = message;
                     if (manual) showUpdateMessageDialog("Não foi possível verificar", message);
                     // Automática falha em silêncio na tela inicial, mas nunca
@@ -2755,6 +3102,24 @@ public class MainActivity extends Activity {
                 });
             }
         });
+    }
+
+    private void cancelUpdateCheck() {
+        cancelUpdateCheck.set(true);
+        updateCheckGeneration++;
+        checkingUpdate = false;
+        HttpURLConnection conn = activeCheckConnection;
+        if (conn != null) conn.disconnect();
+        dismissUpdateCheckingDialog();
+        toast("Verificação cancelada.");
+    }
+
+    private void dismissUpdateCheckingDialog() {
+        if (updateCheckingDialog != null && updateCheckingDialog.isShowing()) {
+            updateCheckingDialog.dismiss();
+        }
+        updateCheckingDialog = null;
+        updateCheckingMsg = null;
     }
 
     private void handleUpdateCheckResult(OrbitLogic.UpdateInfo info, boolean manual) {
@@ -2782,12 +3147,18 @@ public class MainActivity extends Activity {
         }
     }
 
-    private OrbitLogic.UpdateInfo fetchUpdateInfo() throws Exception {
+    private interface CheckStage {
+        void onStage(String stage);
+    }
+
+    private OrbitLogic.UpdateInfo fetchUpdateInfo(CheckStage stage) throws Exception {
         if (!OrbitLogic.isAllowedUpdateMetadataUrl(OrbitLogic.UPDATE_VERSION_URL)) {
             throw new IllegalStateException("Fonte de atualização não permitida.");
         }
+        stage.onStage("Conectando ao repositório oficial…");
         HttpURLConnection conn = (HttpURLConnection)
                 new URL(OrbitLogic.UPDATE_VERSION_URL).openConnection();
+        activeCheckConnection = conn;
         conn.setConnectTimeout(10000);
         conn.setReadTimeout(15000);
         conn.setInstanceFollowRedirects(false);
@@ -2807,6 +3178,7 @@ public class MainActivity extends Activity {
             if (!OrbitLogic.isAllowedUpdateMetadataUrl(finalUrl)) {
                 throw new IllegalStateException("Fonte de atualização redirecionou para fora do oficial.");
             }
+            stage.onStage("Lendo a versão anunciada…");
             try (InputStream in = conn.getInputStream();
                  ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[8192];
@@ -2824,6 +3196,7 @@ public class MainActivity extends Activity {
             }
         } finally {
             conn.disconnect();
+            if (activeCheckConnection == conn) activeCheckConnection = null;
         }
     }
 
@@ -2836,32 +3209,39 @@ public class MainActivity extends Activity {
         return "Não foi possível verificar agora. Confira a internet do projetor e tente de novo.";
     }
 
-    private void showUpdateCheckingDialog() {
+    private void showUpdateCheckingDialog(int generation) {
         Palette p = palette();
         LinearLayout col = dialogColumn(p);
         col.addView(text("Verificar atualização", 22, p.text, true));
         TextView msg = text("Versão instalada: " + installedVersionName()
-                + "\nVerificando no repositório oficial do Orbit…", 17, p.muted, false);
+                + "\nConectando ao repositório oficial…", 17, p.muted, false);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(620), -2);
         lp.topMargin = dp(12);
         col.addView(msg, lp);
+        TextView elapsed = text("", 14, p.muted, false);
+        col.addView(elapsed);
         AlertDialog dialog = new AlertDialog.Builder(this).setView(col).create();
-        col.addView(dialogButton("Fechar", dialog::dismiss));
-        dialog.setCanceledOnTouchOutside(true);
+        updateCheckingDialog = dialog;
+        updateCheckingMsg = msg;
+        View cancel = dialogButton("Cancelar verificação", this::cancelUpdateCheck);
+        col.addView(cancel);
+        dialog.setCanceledOnTouchOutside(false);
+        dialog.setOnCancelListener(d -> cancelUpdateCheck());
         showTracked(dialog);
-        focusFirstIn(col);
-        // O resultado abre seu próprio diálogo; fecha este ao terminar a checagem.
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            if (!checkingUpdate && dialog.isShowing()) dialog.dismiss();
-        }, 300);
-        Thread watcher = new Thread(() -> {
-            while (checkingUpdate) sleepQuietly(200);
-            runOnUiThread(() -> {
-                if (dialog.isShowing()) dialog.dismiss();
-            });
-        });
-        watcher.setDaemon(true);
-        watcher.start();
+        cancel.post(cancel::requestFocus);
+        long startedAt = System.currentTimeMillis();
+        Handler ticker = new Handler(Looper.getMainLooper());
+        Runnable tick = new Runnable() {
+            @Override public void run() {
+                if (generation != updateCheckGeneration || !dialog.isShowing()) return;
+                long seconds = (System.currentTimeMillis() - startedAt) / 1000;
+                if (seconds >= 2) {
+                    elapsed.setText("Verificando há " + seconds + " s…");
+                }
+                ticker.postDelayed(this, 1000);
+            }
+        };
+        ticker.postDelayed(tick, 1000);
     }
 
     private LinearLayout dialogColumn(Palette p) {
@@ -2870,6 +3250,41 @@ public class MainActivity extends Activity {
         col.setPadding(dp(24), dp(20), dp(24), dp(20));
         col.setBackgroundColor(p.card);
         return col;
+    }
+
+    /** Diálogo de etapa real de trabalho, sem barra inventada. */
+    private final class ProgressDialog {
+        final AlertDialog dialog;
+        final TextView stageView;
+        ProgressDialog(AlertDialog dialog, TextView stageView) {
+            this.dialog = dialog;
+            this.stageView = stageView;
+        }
+        void setStage(String stage) {
+            runOnUiThread(() -> {
+                if (dialog.isShowing()) stageView.setText(stage);
+            });
+        }
+        void dismiss() {
+            runOnUiThread(() -> {
+                if (dialog.isShowing()) dialog.dismiss();
+            });
+        }
+    }
+
+    private ProgressDialog showProgressDialog(String title, String stage) {
+        Palette p = palette();
+        LinearLayout col = dialogColumn(p);
+        col.addView(text(title, 22, p.text, true));
+        TextView stageView = text(stage, 17, p.muted, false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(620), -2);
+        lp.topMargin = dp(12);
+        col.addView(stageView, lp);
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(col).create();
+        dialog.setCancelable(false);
+        dialog.setCanceledOnTouchOutside(false);
+        showTracked(dialog);
+        return new ProgressDialog(dialog, stageView);
     }
 
     private void showUpdateMessageDialog(String title, String message) {
@@ -2950,6 +3365,7 @@ public class MainActivity extends Activity {
         t.setPadding(dp(14), dp(12), dp(14), dp(12));
         makeFocusable(t, action, null);
         if (primary) {
+            t.setTag("accent");
             t.setBackground(cardBg(p.accent, false));
             t.setOnFocusChangeListener((v, hasFocus) -> {
                 GradientDrawable d = new GradientDrawable();
@@ -2957,8 +3373,7 @@ public class MainActivity extends Activity {
                 d.setCornerRadius(dp(14));
                 if (hasFocus) d.setStroke(dp(3), Color.WHITE);
                 v.setBackground(d);
-                v.animate().scaleX(hasFocus ? 1.03f : 1f)
-                        .scaleY(hasFocus ? 1.03f : 1f).setDuration(90).start();
+                focusScale(v, hasFocus);
             });
         }
         return t;
@@ -3105,13 +3520,22 @@ public class MainActivity extends Activity {
         io.execute(() -> {
             File downloaded = null;
             try {
-                downloaded = downloadUpdateApk(info, (done, total) ->
+                downloaded = downloadUpdateApk(info, new DownloadProgress() {
+                    @Override public void onProgress(long done, long total) {
                         runOnUiThread(() -> {
                             int pct = OrbitLogic.downloadPercent(done, total);
                             border.setPercent(pct);
                             progressLabel.setText("Baixando… " + pct + "%");
                             status.setText(OrbitLogic.formatDownloadProgress(done, total));
-                        }));
+                        });
+                    }
+                    @Override public void onStage(String stage) {
+                        runOnUiThread(() -> {
+                            progressLabel.setText(stage);
+                            status.setText(stage);
+                        });
+                    }
+                });
                 File finalFile = downloaded;
                 runOnUiThread(() -> {
                     downloadingUpdate = false;
@@ -3139,6 +3563,7 @@ public class MainActivity extends Activity {
 
     private interface DownloadProgress {
         void onProgress(long downloaded, long total);
+        default void onStage(String stage) {}
     }
 
     private File downloadUpdateApk(OrbitLogic.UpdateInfo info,
@@ -3217,6 +3642,7 @@ public class MainActivity extends Activity {
                 throw new IllegalStateException("Download incompleto: "
                         + OrbitLogic.formatDownloadProgress(downloaded, total) + ".");
             }
+            progress.onStage("Conferindo o arquivo…");
             validateDownloadedApk(partial, info);
             if (target.exists()) target.delete();
             if (!partial.renameTo(target)) {
