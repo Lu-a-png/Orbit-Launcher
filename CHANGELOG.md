@@ -5,6 +5,7 @@ A versão mais recente fica no topo.
 
 | Versão | Destaque |
 | --- | --- |
+| [0.1.4](changelog/0.1.4.md) | Ocultar apps, Recentes, categorias próprias, backup e protetor de tela |
 | [0.1.3](changelog/0.1.3.md) | Atualizador interno: verificar, baixar e instalar sem sair do launcher |
 | [0.1.2](changelog/0.1.2.md) | Brilho do projetor e brilho do sistema com trava de confirmação |
 | [0.1.1](changelog/0.1.1.md) | Categoria acompanha o foco do controle e Liberar memória |

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/vers%C3%A3o-0.1.3-orange" alt="Versão 0.1.3">
+  <img src="https://img.shields.io/badge/vers%C3%A3o-0.1.4-orange" alt="Versão 0.1.4">
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-green" alt="Android 8.0+">
   <img src="https://img.shields.io/badge/Java-17-red" alt="Java 17">
   <img src="https://img.shields.io/badge/depend%C3%AAncias-zero-blue" alt="Zero dependências">
@@ -40,6 +40,12 @@ máquina de 1 GB de RAM.
   orbital e verde petróleo.
 - **Atualizador interno**: verifica, baixa e instala a própria atualização
   sem sair do launcher (detalhes abaixo).
+- **Ocultar apps, Recentes e categorias próprias**: segurar OK num app
+  oculta ou move para uma categoria sua, que vira aba junto das fixas; a aba
+  Recentes mostra os últimos abertos e app recém-instalado ganha selo NOVO.
+- **Backup das configurações** em arquivo (favoritos, ocultos, categorias e
+  ajustes), tamanho dos blocos em três tamanhos e **protetor de tela** com
+  relógio após minutos sem mexer.
 
 ## Brilho, em duas camadas
 
@@ -98,7 +104,7 @@ Formato do `versao.json`:
 
 Ordem segura de publicação: primeiro criar a Release com o asset
 `OrbitLauncher.apk` respondendo, só depois atualizar o `versao.json`
-apontando para ela. A 0.1.3 é a ponte: o ciclo completo só se prova quando
+apontando para ela. A 0.1.3 foi a ponte: o ciclo completo só se prova quando
 a próxima versão for publicada e baixar dentro do Orbit no aparelho.
 
 ## Motores

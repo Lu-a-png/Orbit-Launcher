@@ -5,7 +5,13 @@ import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -413,5 +419,314 @@ public final class OrbitLogic {
                     + formatMb(downloadedBytes) + " de " + formatMb(totalBytes);
         }
         return formatMb(downloadedBytes) + " baixados";
+    }
+
+    // ---------- 0.1.4: ocultos, recentes, novos, categorias, backup ----------
+
+    public static final long NEW_APP_WINDOW_MS = 7L * 24L * 60L * 60L * 1000L;
+    public static final int RECENT_LIMIT = 12;
+
+    /** App novo de verdade: instalado nos últimos 7 dias pelo firstInstallTime. */
+    public static boolean isNewApp(long firstInstallTimeMs, long nowMs) {
+        if (firstInstallTimeMs <= 0 || nowMs < firstInstallTimeMs) return false;
+        return nowMs - firstInstallTimeMs <= NEW_APP_WINDOW_MS;
+    }
+
+    /**
+     * Recentes ordenados do uso mais novo para o mais antigo, só com apps
+     * que ainda existem e não estão ocultos, até o limite.
+     */
+    public static List<String> recentPkgs(Map<String, Long> lastUseByPkg,
+                                          Collection<String> existingPkgs,
+                                          Collection<String> hiddenPkgs,
+                                          int limit) {
+        List<String> out = new ArrayList<>();
+        if (lastUseByPkg == null || existingPkgs == null || limit <= 0) return out;
+        Set<String> existing = new HashSet<>(existingPkgs);
+        Set<String> hidden = hiddenPkgs == null
+                ? Collections.<String>emptySet() : new HashSet<>(hiddenPkgs);
+        List<Map.Entry<String, Long>> entries = new ArrayList<>(lastUseByPkg.entrySet());
+        entries.sort((a, b) -> {
+            long av = a.getValue() == null ? 0 : a.getValue();
+            long bv = b.getValue() == null ? 0 : b.getValue();
+            int byTime = Long.compare(bv, av);
+            return byTime != 0 ? byTime : a.getKey().compareTo(b.getKey());
+        });
+        for (Map.Entry<String, Long> e : entries) {
+            if (out.size() >= limit) break;
+            if (e.getValue() == null || e.getValue() <= 0) continue;
+            if (!existing.contains(e.getKey()) || hidden.contains(e.getKey())) continue;
+            if (!out.contains(e.getKey())) out.add(e.getKey());
+        }
+        return out;
+    }
+
+    /** Filtra ocultos preservando a ordem original. */
+    public static List<String> visiblePkgs(List<String> pkgs, Collection<String> hiddenPkgs) {
+        List<String> out = new ArrayList<>();
+        if (pkgs == null) return out;
+        Set<String> hidden = hiddenPkgs == null
+                ? Collections.<String>emptySet() : new HashSet<>(hiddenPkgs);
+        for (String pkg : pkgs) {
+            if (pkg != null && !hidden.contains(pkg) && !out.contains(pkg)) out.add(pkg);
+        }
+        return out;
+    }
+
+    private static final String[] RESERVED_CATEGORY_NAMES = {
+            "inicio", "videos", "musica", "apps", "arquivos", "recentes",
+            "novos", "personalizar", "rapido", "entradas", "projetor"};
+
+    /**
+     * Nome de categoria válido: 1 a 24 caracteres, sem separadores do formato
+     * de armazenamento, sem repetir nome existente nem nome de aba fixa.
+     * Retorna o nome limpo ou null se inválido.
+     */
+    public static String validCategoryName(String rawName, Collection<String> existingNames) {
+        if (rawName == null) return null;
+        String name = rawName.trim().replaceAll("\\s+", " ");
+        if (name.isEmpty() || name.length() > 24) return null;
+        if (name.contains("|") || name.contains(",") || name.contains("[")
+                || name.contains("]") || name.contains("\"") || name.contains("\\")) {
+            return null;
+        }
+        String normalized = normalize(name);
+        if (normalized.isEmpty()) return null;
+        for (String reserved : RESERVED_CATEGORY_NAMES) {
+            if (reserved.equals(normalized)) return null;
+        }
+        if (existingNames != null) {
+            for (String existing : existingNames) {
+                if (existing != null && normalize(existing).equals(normalized)) return null;
+            }
+        }
+        return name;
+    }
+
+    /** Tamanho de bloco: 0 pequeno, 1 médio, 2 grande. Fora disso, médio. */
+    public static int clampBlockSize(int value) {
+        return Math.max(0, Math.min(2, value));
+    }
+
+    public static int gridColumnsForBlockSize(int blockSize) {
+        switch (clampBlockSize(blockSize)) {
+            case 0: return 8;
+            case 2: return 5;
+            default: return 6;
+        }
+    }
+
+    public static String blockSizeName(int blockSize) {
+        switch (clampBlockSize(blockSize)) {
+            case 0: return "pequeno";
+            case 2: return "grande";
+            default: return "médio";
+        }
+    }
+
+    /** Opções do protetor de tela, em minutos; 0 = desligado. */
+    public static int clampScreensaverMinutes(int minutes) {
+        return (minutes == 2 || minutes == 5 || minutes == 10) ? minutes : 0;
+    }
+
+    public static boolean screensaverDue(long lastInteractionMs, long nowMs,
+                                         int minutes, boolean blocked) {
+        int mins = clampScreensaverMinutes(minutes);
+        if (mins == 0 || blocked || lastInteractionMs <= 0) return false;
+        if (nowMs < lastInteractionMs) return false;
+        return nowMs - lastInteractionMs >= mins * 60L * 1000L;
+    }
+
+    /** Nome do arquivo de cache do ícone; muda quando o app atualiza. */
+    public static String iconCacheFileName(String pkg, long versionCode, long lastUpdateMs) {
+        String safe = pkg == null ? "app" : pkg.replaceAll("[^A-Za-z0-9._-]", "_");
+        return safe + "_" + versionCode + "_" + lastUpdateMs + ".png";
+    }
+
+    /** Configurações exportáveis do Orbit (backup JSON). */
+    public static final class BackupData {
+        public final List<String> favorites;
+        public final List<String> hidden;
+        public final int palette;
+        public final boolean showBg;
+        public final boolean showStatus;
+        public final int blockSize;
+        public final int screensaverMinutes;
+        /** Cada item: "Nome|pkg1,pkg2" (categoria e seus apps). */
+        public final List<String> categories;
+
+        public BackupData(List<String> favorites, List<String> hidden, int palette,
+                          boolean showBg, boolean showStatus, int blockSize,
+                          int screensaverMinutes, List<String> categories) {
+            this.favorites = favorites == null ? new ArrayList<>() : new ArrayList<>(favorites);
+            this.hidden = hidden == null ? new ArrayList<>() : new ArrayList<>(hidden);
+            this.palette = palette;
+            this.showBg = showBg;
+            this.showStatus = showStatus;
+            this.blockSize = blockSize;
+            this.screensaverMinutes = screensaverMinutes;
+            this.categories = categories == null ? new ArrayList<>() : new ArrayList<>(categories);
+        }
+    }
+
+    private static String escapeJson(String s) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': out.append("\\\""); break;
+                case '\\': out.append("\\\\"); break;
+                case '\n': out.append("\\n"); break;
+                case '\r': out.append("\\r"); break;
+                case '\t': out.append("\\t"); break;
+                default:
+                    if (c < 0x20) out.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
+                    else out.append(c);
+            }
+        }
+        return out.toString();
+    }
+
+    private static String jsonStringArray(List<String> items) {
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < items.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append('"').append(escapeJson(items.get(i))).append('"');
+        }
+        return sb.append(']').toString();
+    }
+
+    public static String serializeBackup(BackupData data) {
+        if (data == null) throw new IllegalArgumentException("Nada para exportar.");
+        return "{\"orbit_backup\":1"
+                + ",\"favorites\":" + jsonStringArray(data.favorites)
+                + ",\"hidden\":" + jsonStringArray(data.hidden)
+                + ",\"palette\":" + data.palette
+                + ",\"show_bg\":" + data.showBg
+                + ",\"show_status\":" + data.showStatus
+                + ",\"block_size\":" + clampBlockSize(data.blockSize)
+                + ",\"screensaver_minutes\":" + clampScreensaverMinutes(data.screensaverMinutes)
+                + ",\"categories\":" + jsonStringArray(data.categories)
+                + "}";
+    }
+
+    private static boolean jsonBoolean(String json, String key, boolean fallback) {
+        Matcher m = Pattern.compile(
+                "\"" + Pattern.quote(key) + "\"\\s*:\\s*(true|false)").matcher(json);
+        return m.find() ? Boolean.parseBoolean(m.group(1)) : fallback;
+    }
+
+    private static List<String> cleanPkgList(List<String> raw, int max) {
+        List<String> out = new ArrayList<>();
+        if (raw == null) return out;
+        for (String pkg : raw) {
+            if (pkg == null) continue;
+            String clean = pkg.trim();
+            if (clean.isEmpty() || clean.contains(",") || clean.contains("|")
+                    || clean.contains(" ") || clean.contains("\"")) {
+                throw new IllegalArgumentException("Arquivo de backup com pacote inválido.");
+            }
+            if (!out.contains(clean)) out.add(clean);
+            if (out.size() > max) {
+                throw new IllegalArgumentException("Arquivo de backup grande demais.");
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Lê e valida o backup inteiro antes de aplicar qualquer coisa: arquivo
+     * inválido lança IllegalArgumentException em português e nada muda.
+     */
+    public static BackupData parseBackup(String json) {
+        if (json == null || json.trim().isEmpty()) {
+            throw new IllegalArgumentException("Arquivo de backup vazio.");
+        }
+        if (json.length() > 262144) {
+            throw new IllegalArgumentException("Arquivo de backup grande demais.");
+        }
+        Long marker = firstJsonLong(json, "orbit_backup");
+        if (marker == null || marker != 1L) {
+            throw new IllegalArgumentException(
+                    "Este arquivo não é um backup do Orbit Launcher.");
+        }
+        List<String> favorites = cleanPkgList(parseJsonStringArray(json, "favorites"), 4);
+        List<String> hidden = cleanPkgList(parseJsonStringArray(json, "hidden"), 500);
+        Long palette = firstJsonLong(json, "palette");
+        if (palette == null || palette < 0 || palette > 3) {
+            throw new IllegalArgumentException("Arquivo de backup com paleta inválida.");
+        }
+        Long blockSize = firstJsonLong(json, "block_size");
+        if (blockSize == null || blockSize < 0 || blockSize > 2) {
+            throw new IllegalArgumentException(
+                    "Arquivo de backup com tamanho de bloco inválido.");
+        }
+        Long screensaver = firstJsonLong(json, "screensaver_minutes");
+        if (screensaver == null
+                || clampScreensaverMinutes(screensaver.intValue()) != screensaver.intValue()) {
+            throw new IllegalArgumentException(
+                    "Arquivo de backup com protetor de tela inválido.");
+        }
+        List<String> rawCategories = parseJsonStringArray(json, "categories");
+        if (rawCategories.size() > 30) {
+            throw new IllegalArgumentException("Arquivo de backup com categorias demais.");
+        }
+        List<String> categories = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        for (String raw : rawCategories) {
+            int sep = raw == null ? -1 : raw.indexOf('|');
+            if (sep <= 0) {
+                throw new IllegalArgumentException(
+                        "Arquivo de backup com categoria inválida.");
+            }
+            String name = validCategoryName(raw.substring(0, sep), names);
+            if (name == null) {
+                throw new IllegalArgumentException(
+                        "Arquivo de backup com categoria inválida ou repetida.");
+            }
+            String rest = raw.substring(sep + 1).trim();
+            List<String> pkgs = new ArrayList<>();
+            if (!rest.isEmpty()) {
+                for (String pkg : rest.split(",")) pkgs.add(pkg);
+            }
+            pkgs = cleanPkgList(pkgs, 500);
+            names.add(name);
+            categories.add(name + "|" + String.join(",", pkgs));
+        }
+        return new BackupData(favorites, hidden, palette.intValue(),
+                jsonBoolean(json, "show_bg", true),
+                jsonBoolean(json, "show_status", true),
+                blockSize.intValue(), screensaver.intValue(), categories);
+    }
+
+    /** Mapa categoria -> pacotes a partir da lista "Nome|pkg1,pkg2". */
+    public static Map<String, List<String>> categoryMap(List<String> categories) {
+        Map<String, List<String>> out = new LinkedHashMap<>();
+        if (categories == null) return out;
+        for (String raw : categories) {
+            if (raw == null) continue;
+            int sep = raw.indexOf('|');
+            if (sep <= 0) continue;
+            String name = raw.substring(0, sep).trim();
+            List<String> pkgs = new ArrayList<>();
+            String rest = raw.substring(sep + 1).trim();
+            if (!rest.isEmpty()) {
+                for (String pkg : rest.split(",")) {
+                    String clean = pkg.trim();
+                    if (!clean.isEmpty() && !pkgs.contains(clean)) pkgs.add(clean);
+                }
+            }
+            out.put(name, pkgs);
+        }
+        return out;
+    }
+
+    public static List<String> categoryList(Map<String, List<String>> map) {
+        List<String> out = new ArrayList<>();
+        if (map == null) return out;
+        for (Map.Entry<String, List<String>> e : map.entrySet()) {
+            out.add(e.getKey() + "|" + String.join(",", e.getValue()));
+        }
+        return out;
     }
 }

@@ -7,7 +7,9 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class OrbitLogicTest {
     @Test public void normalizeRemoveAcentosEEspacos() {
@@ -206,5 +208,108 @@ public class OrbitLogicTest {
         assertEquals("50% · 5 MB de 10 MB",
                 OrbitLogic.formatDownloadProgress(5 * mb, 10 * mb));
         assertEquals("5 MB baixados", OrbitLogic.formatDownloadProgress(5 * mb, -1));
+    }
+
+    // ---------- 0.1.4 ----------
+
+    @Test public void recentesOrdenaFiltraELimita() {
+        Map<String, Long> use = new HashMap<>();
+        use.put("a", 100L); use.put("b", 300L); use.put("c", 200L);
+        use.put("oculto", 400L); use.put("sumiu", 500L); use.put("zero", 0L);
+        assertEquals(Arrays.asList("b", "c", "a"), OrbitLogic.recentPkgs(
+                use, Arrays.asList("a", "b", "c", "oculto", "zero"),
+                Arrays.asList("oculto"), 12));
+        assertEquals(Arrays.asList("b", "c"), OrbitLogic.recentPkgs(
+                use, Arrays.asList("a", "b", "c"), null, 2));
+        assertTrue(OrbitLogic.recentPkgs(null, Arrays.asList("a"), null, 12).isEmpty());
+    }
+
+    @Test public void ocultosSomemDaListaVisivel() {
+        assertEquals(Arrays.asList("a", "c"), OrbitLogic.visiblePkgs(
+                Arrays.asList("a", "b", "c", "a"), Arrays.asList("b")));
+        assertEquals(Arrays.asList("a"), OrbitLogic.visiblePkgs(
+                Arrays.asList("a"), null));
+    }
+
+    @Test public void appNovoSoInstalacaoRecenteDeVerdade() {
+        long now = 100L * OrbitLogic.NEW_APP_WINDOW_MS;
+        assertTrue(OrbitLogic.isNewApp(now - 1000, now));
+        assertTrue(OrbitLogic.isNewApp(now - OrbitLogic.NEW_APP_WINDOW_MS, now));
+        assertFalse(OrbitLogic.isNewApp(now - OrbitLogic.NEW_APP_WINDOW_MS - 1, now));
+        assertFalse(OrbitLogic.isNewApp(0, now));
+        assertFalse(OrbitLogic.isNewApp(now + 1000, now));
+    }
+
+    @Test public void categoriaNomeValidoSemRepetirNemReservado() {
+        assertEquals("Filmes da família", OrbitLogic.validCategoryName(
+                "  Filmes   da família ", Arrays.asList("Jogos")));
+        assertEquals(null, OrbitLogic.validCategoryName("jogos", Arrays.asList("Jogos")));
+        assertEquals(null, OrbitLogic.validCategoryName("Apps", null));
+        assertEquals(null, OrbitLogic.validCategoryName("Recentes", null));
+        assertEquals(null, OrbitLogic.validCategoryName("", null));
+        assertEquals(null, OrbitLogic.validCategoryName("a|b", null));
+        assertEquals(null, OrbitLogic.validCategoryName(
+                "nome comprido demais para a aba", null));
+    }
+
+    @Test public void backupIdaEVolta() {
+        OrbitLogic.BackupData data = new OrbitLogic.BackupData(
+                Arrays.asList("com.a", "com.b"), Arrays.asList("com.oculto"),
+                3, true, false, 0, 5,
+                Arrays.asList("Jogos|com.a,com.c", "Vazia|"));
+        OrbitLogic.BackupData parsed =
+                OrbitLogic.parseBackup(OrbitLogic.serializeBackup(data));
+        assertEquals(data.favorites, parsed.favorites);
+        assertEquals(data.hidden, parsed.hidden);
+        assertEquals(3, parsed.palette);
+        assertTrue(parsed.showBg);
+        assertFalse(parsed.showStatus);
+        assertEquals(0, parsed.blockSize);
+        assertEquals(5, parsed.screensaverMinutes);
+        assertEquals(data.categories, parsed.categories);
+        assertEquals(Arrays.asList("com.a", "com.c"),
+                OrbitLogic.categoryMap(parsed.categories).get("Jogos"));
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void backupSemMarcadorRejeitado() {
+        OrbitLogic.parseBackup("{\"favorites\":[]}");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void backupCategoriaRepetidaRejeitada() {
+        OrbitLogic.parseBackup("{\"orbit_backup\":1,\"palette\":3,"
+                + "\"block_size\":1,\"screensaver_minutes\":0,"
+                + "\"categories\":[\"Jogos|com.a\",\"jogos|com.b\"]}");
+    }
+
+    @Test(expected = IllegalArgumentException.class)
+    public void backupValorForaDaFaixaRejeitado() {
+        OrbitLogic.parseBackup("{\"orbit_backup\":1,\"palette\":9,"
+                + "\"block_size\":1,\"screensaver_minutes\":0}");
+    }
+
+    @Test public void blocoEProtetorFaixas() {
+        assertEquals(8, OrbitLogic.gridColumnsForBlockSize(0));
+        assertEquals(6, OrbitLogic.gridColumnsForBlockSize(1));
+        assertEquals(5, OrbitLogic.gridColumnsForBlockSize(2));
+        assertEquals(1, OrbitLogic.clampBlockSize(99) == 2 ? 1 : 0);
+        assertEquals("pequeno", OrbitLogic.blockSizeName(0));
+        assertEquals(0, OrbitLogic.clampScreensaverMinutes(3));
+        assertEquals(5, OrbitLogic.clampScreensaverMinutes(5));
+        long now = 10L * 60 * 1000;
+        assertTrue(OrbitLogic.screensaverDue(now - 5 * 60 * 1000, now, 5, false));
+        assertFalse(OrbitLogic.screensaverDue(now - 5 * 60 * 1000, now, 5, true));
+        assertFalse(OrbitLogic.screensaverDue(now - 60 * 1000, now, 5, false));
+        assertFalse(OrbitLogic.screensaverDue(now - 60 * 60 * 1000, now, 0, false));
+    }
+
+    @Test public void cacheIconeMudaComVersaoDoApp() {
+        String a = OrbitLogic.iconCacheFileName("com.exemplo.app", 10, 1000);
+        String b = OrbitLogic.iconCacheFileName("com.exemplo.app", 11, 2000);
+        assertEquals("com.exemplo.app_10_1000.png", a);
+        assertFalse(a.equals(b));
+        assertEquals("com_exemplo_app_1_2.png",
+                OrbitLogic.iconCacheFileName("com/exemplo app", 1, 2));
     }
 }
